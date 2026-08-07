@@ -234,6 +234,94 @@ func (m *MangaDex) fetchAggregateOnce(ctx context.Context, id string) (chapters,
 	return chapters, volumes, chapterVolumes, nil
 }
 
+type mangaDexSearchResponse struct {
+	Data []struct {
+		ID         string `json:"id"`
+		Attributes struct {
+			Title     map[string]string   `json:"title"`
+			AltTitles []map[string]string `json:"altTitles"`
+			Status    string              `json:"status"`
+			Year      *int                `json:"year"`
+		} `json:"attributes"`
+		Relationships []struct {
+			Type       string `json:"type"`
+			Attributes struct {
+				FileName string `json:"fileName"`
+			} `json:"attributes"`
+		} `json:"relationships"`
+	} `json:"data"`
+}
+
+func (m *MangaDex) Search(ctx context.Context, query string) ([]model.SearchResult, error) {
+	if err := m.limiter.Wait(ctx); err != nil {
+		return nil, err
+	}
+	u := fmt.Sprintf("%s/manga?title=%s&limit=12&includes[]=cover_art", mangaDexBase, url.QueryEscape(query))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, fmt.Errorf("mangadex: build search request: %w", err)
+	}
+	req.Header.Set("User-Agent", mangaDexUserAgent)
+
+	resp, err := m.client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("mangadex: search request failed: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("mangadex: GET /manga?title=...: status %d", resp.StatusCode)
+	}
+
+	var parsed mangaDexSearchResponse
+	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
+		return nil, fmt.Errorf("mangadex: decode search response: %w", err)
+	}
+
+	results := make([]model.SearchResult, 0, len(parsed.Data))
+	for _, item := range parsed.Data {
+		title := item.Attributes.Title["en"]
+		if title == "" {
+			// The primary title is often in the original language (e.g.
+			// "ja-ro" romaji) with the English name only in altTitles -
+			// check there before giving up and taking whatever's first.
+			for _, alt := range item.Attributes.AltTitles {
+				if v := alt["en"]; v != "" {
+					title = v
+					break
+				}
+			}
+		}
+		if title == "" {
+			for _, v := range item.Attributes.Title {
+				title = v
+				break
+			}
+		}
+
+		var cover string
+		for _, rel := range item.Relationships {
+			if rel.Type == "cover_art" && rel.Attributes.FileName != "" {
+				// .256.jpg requests a pre-sized thumbnail - plenty for a
+				// search result card and much lighter than the full cover.
+				cover = fmt.Sprintf("https://uploads.mangadex.org/covers/%s/%s.256.jpg", item.ID, rel.Attributes.FileName)
+				break
+			}
+		}
+
+		r := model.SearchResult{
+			Ref:           model.SeriesRef{Provider: model.ProviderMangaDex, ID: item.ID},
+			Title:         title,
+			CoverImageURL: cover,
+			Status:        mapMangaDexStatus(item.Attributes.Status),
+		}
+		if item.Attributes.Year != nil {
+			r.Year = *item.Attributes.Year
+		}
+		results = append(results, r)
+	}
+	return results, nil
+}
+
 func mapMangaDexStatus(s string) model.SeriesStatus {
 	switch strings.ToLower(s) {
 	case "completed":

@@ -24,6 +24,9 @@ func (f *fakeProvider) Name() model.ProviderName { return f.name }
 func (f *fakeProvider) FetchSeries(ctx context.Context, id string) (*model.SeriesMetadata, error) {
 	return f.fetch(ctx, id)
 }
+func (f *fakeProvider) Search(ctx context.Context, query string) ([]model.SearchResult, error) {
+	return nil, nil
+}
 
 func newTestManager(t *testing.T) (*Manager, *store.Store) {
 	t.Helper()

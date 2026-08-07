@@ -95,13 +95,16 @@ const decimalSep = `[.,]`
 // number within a FILENAME (not a whole folder name - see decimalSep
 // above). "." and "," can be followed by any number of digits ("032.5",
 // "032,5"); "-" and "_" - also seen in the wild, e.g. "capitulo-45-1.cbz"
-// meaning chapter 45.1 - are restricted to exactly one trailing digit.
-// That restriction is deliberate: a single file's own name is almost
-// certainly using "-" as a decimal point if what follows looks like
-// "-1"/"-2", but an unbounded run risks misreading an unrelated
-// dash-separated number - a date stamp ("2020-05-01"), a page range - as
-// part of the chapter number.
-const fractionalPart = `(?:[.,]\d+|[-_]\d)?`
+// meaning chapter 45.1 - are capped at two trailing digits instead, since
+// real sub-chapter splits go at least that far (a chapter split into many
+// parts can run "chapter-175-5" through "chapter-175-19" and beyond) but
+// still isn't the unbounded run "." and "," get: that would make it too
+// easy to misread an unrelated dash-separated number - a date stamp
+// ("2020-05-01"), a page range - as part of the chapter number. Two digits
+// is a deliberate compromise, not a guarantee: a date does still collide
+// occasionally, but the move-collision safety check in organizer.go
+// catches that as a refused overwrite instead of silently losing a file.
+const fractionalPart = `(?:[.,]\d+|[-_]\d{1,2})?`
 
 var (
 	// "Vol.01", "Volume 12", "v03" - NOT matching bare words like

@@ -145,3 +145,14 @@ type SeriesFolder struct {
 	CleanTitle string
 	Files      []ParsedFile
 }
+
+// SearchResult is one hit from a provider's series search - enough to show
+// a picker in the UI (title, cover, a rough date/status) without needing a
+// second full metadata fetch just to render a result card.
+type SearchResult struct {
+	Ref           SeriesRef    `json:"ref"`
+	Title         string       `json:"title"`
+	CoverImageURL string       `json:"coverImageUrl,omitempty"`
+	Year          int          `json:"year,omitempty"`
+	Status        SeriesStatus `json:"status,omitempty"`
+}

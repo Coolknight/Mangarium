@@ -1,6 +1,7 @@
 package providers
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -128,6 +129,64 @@ func (m *MangaUpdates) FetchSeries(ctx context.Context, id string) (*model.Serie
 		Summary:         s.Description,
 		Year:            year,
 	}, nil
+}
+
+type mangaUpdatesSearchResponse struct {
+	Results []struct {
+		Record struct {
+			SeriesID int64  `json:"series_id"`
+			Title    string `json:"title"`
+			Year     string `json:"year"`
+			Image    struct {
+				URL struct {
+					Thumb string `json:"thumb"`
+				} `json:"url"`
+			} `json:"image"`
+		} `json:"record"`
+	} `json:"results"`
+}
+
+func (m *MangaUpdates) Search(ctx context.Context, query string) ([]model.SearchResult, error) {
+	if err := m.limiter.Wait(ctx); err != nil {
+		return nil, err
+	}
+
+	body, err := json.Marshal(map[string]any{"search": query, "perpage": 12})
+	if err != nil {
+		return nil, fmt.Errorf("mangaupdates: marshal search request: %w", err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, mangaUpdatesBase+"/series/search", bytes.NewReader(body))
+	if err != nil {
+		return nil, fmt.Errorf("mangaupdates: build search request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := m.client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("mangaupdates: search request failed: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("mangaupdates: POST /series/search: status %d", resp.StatusCode)
+	}
+
+	var parsed mangaUpdatesSearchResponse
+	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
+		return nil, fmt.Errorf("mangaupdates: decode search response: %w", err)
+	}
+
+	results := make([]model.SearchResult, 0, len(parsed.Results))
+	for _, item := range parsed.Results {
+		year, _ := strconv.Atoi(strings.TrimSpace(item.Record.Year))
+		results = append(results, model.SearchResult{
+			Ref:           model.SeriesRef{Provider: model.ProviderMangaUpdates, ID: strconv.FormatInt(item.Record.SeriesID, 10)},
+			Title:         item.Record.Title,
+			CoverImageURL: item.Record.Image.URL.Thumb,
+			Year:          year,
+		})
+	}
+	return results, nil
 }
 
 // resolveMangaUpdatesID accepts either the plain numeric series_id the API

@@ -2,7 +2,10 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -27,9 +30,10 @@ func newTestHandler(t *testing.T) (*http.ServeMux, string) {
 	}
 	t.Cleanup(func() { st.Close() })
 
-	mgr := task.NewManager(st, providers.NewRegistry(nil), 1)
+	reg := providers.NewRegistry(nil)
+	mgr := task.NewManager(st, reg, 1)
 	mux := http.NewServeMux()
-	New(mgr, root, "test").Register(mux)
+	New(mgr, reg, root, "test").Register(mux)
 	return mux, root
 }
 
@@ -140,6 +144,74 @@ func TestCreateTasksRejectsPathOutsideRoot(t *testing.T) {
 	rec := doJSON(t, mux, http.MethodPost, "/api/tasks", createTasksRequest{FolderPaths: []string{"/etc/passwd"}})
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+}
+
+// fakeSearchProvider lets TestSearch exercise the /api/search route without
+// hitting a real provider API.
+type fakeSearchProvider struct {
+	name    model.ProviderName
+	results []model.SearchResult
+}
+
+func (f *fakeSearchProvider) Name() model.ProviderName { return f.name }
+func (f *fakeSearchProvider) FetchSeries(ctx context.Context, id string) (*model.SeriesMetadata, error) {
+	return nil, errors.New("not implemented")
+}
+func (f *fakeSearchProvider) Search(ctx context.Context, query string) ([]model.SearchResult, error) {
+	if query != "Wistoria" {
+		return nil, fmt.Errorf("unexpected query %q", query)
+	}
+	return f.results, nil
+}
+
+func TestSearch(t *testing.T) {
+	root := t.TempDir()
+	st, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+
+	reg := providers.NewRegistry(nil)
+	reg.Register(&fakeSearchProvider{
+		name: model.ProviderAniList,
+		results: []model.SearchResult{
+			{Ref: model.SeriesRef{Provider: model.ProviderAniList, ID: "125116"}, Title: "Wistoria: Wand and Sword", Year: 2020},
+		},
+	})
+	mgr := task.NewManager(st, reg, 1)
+	mux := http.NewServeMux()
+	New(mgr, reg, root, "test").Register(mux)
+
+	rec := doJSON(t, mux, http.MethodGet, "/api/search?provider=AniList&query=Wistoria", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		Results []model.SearchResult `json:"results"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Results) != 1 || resp.Results[0].Title != "Wistoria: Wand and Sword" {
+		t.Errorf("results = %+v", resp.Results)
+	}
+}
+
+func TestSearchRejectsEmptyQuery(t *testing.T) {
+	mux, _ := newTestHandler(t)
+	rec := doJSON(t, mux, http.MethodGet, "/api/search?provider=AniList&query=", nil)
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("status = %d, want 400 for an empty query", rec.Code)
+	}
+}
+
+func TestSearchRejectsUnknownProvider(t *testing.T) {
+	mux, _ := newTestHandler(t)
+	rec := doJSON(t, mux, http.MethodGet, "/api/search?provider=GoogleBooks&query=Wistoria", nil)
+	if rec.Code != http.StatusBadGateway && rec.Code != http.StatusBadRequest {
+		t.Errorf("status = %d, want an error status for an unknown provider", rec.Code)
 	}
 }
 
