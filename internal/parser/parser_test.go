@@ -53,11 +53,28 @@ func TestParseFile(t *testing.T) {
 		{"Dragon Ball v01.cbz", model.FileKindVolumeArchive, f(1), nil},
 		{"Ch.32.5.cbz", model.FileKindChapterArchive, nil, f(32.5)},
 		{"Vol.12 Ch.0001.cbz", model.FileKindChapterArchive, f(12), f(1)},
+		// A non-keyword "chapter" word (so chRe doesn't fire) combined with
+		// a bracketed volume marker must still be read as a chapter, not
+		// misclassified as a whole-volume archive that loses the chapter
+		// number entirely.
+		{"capitulo-57 (v02).cbz", model.FileKindChapterArchive, f(2), f(57)},
 		// Comma decimal separator, common in Spanish/European releases -
 		// must be distinguished from the plain-integer case, not dropped.
 		{"capitulo-1,5.cbz", model.FileKindChapterArchive, nil, f(1.5)},
 		{"capitulo-1.cbz", model.FileKindChapterArchive, nil, f(1)},
 		{"Ch.32,5.cbz", model.FileKindChapterArchive, nil, f(32.5)},
+		// Dash/underscore as a decimal separator - reported real-world case:
+		// "capitulo-45.cbz" and "capitulo-45-1.cbz" must resolve to distinct
+		// chapter numbers (45 and 45.1), not collide.
+		{"capitulo-45.cbz", model.FileKindChapterArchive, nil, f(45)},
+		{"capitulo-45-1.cbz", model.FileKindChapterArchive, nil, f(45.1)},
+		{"capitulo_45_1.cbz", model.FileKindChapterArchive, nil, f(45.1)},
+		{"Ch.32-5.cbz", model.FileKindChapterArchive, nil, f(32.5)},
+		// The dash-decimal restriction to a single trailing digit means a
+		// two-digit dash-separated number (as in a date, "2020-05-01") isn't
+		// swallowed into the fractional part - not a perfect read of a date
+		// either way, but no worse than before this feature existed.
+		{"capitulo-45-12.cbz", model.FileKindChapterArchive, nil, f(45)},
 		{"Thumbs.db", model.FileKindTrash, nil, nil},
 		{".DS_Store", model.FileKindTrash, nil, nil},
 		{"series.nfo", model.FileKindOther, nil, nil},
@@ -116,6 +133,12 @@ func TestIsVolumeFolderName(t *testing.T) {
 		{"Vinland Saga 5", 0, false},
 		{"Volume", 0, false},
 		{"Volume 01 Extra", 0, false},
+		// "-"/"_" are deliberately NOT treated as decimal separators for a
+		// whole folder name: "Volume 1-3" reads as an omnibus folder
+		// spanning volumes 1 through 3, not "volume 1.3", and misreading it
+		// as the latter would be worse than not recognizing it at all.
+		{"Volume 1-3", 0, false},
+		{"Vol.1-3", 0, false},
 	}
 	for _, c := range cases {
 		got, ok := IsVolumeFolderName(c.name)

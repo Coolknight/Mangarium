@@ -81,9 +81,9 @@ func (m *MangaDex) FetchSeries(ctx context.Context, id string) (*model.SeriesMet
 	}
 	// Aggregate is best-effort: don't fail the whole lookup just because
 	// chapter/volume counts couldn't be derived from it.
-	totalCh, totalVol, aggErr := m.fetchAggregate(ctx, id)
+	totalCh, totalVol, chapterVolumes, aggErr := m.fetchAggregate(ctx, id)
 	if aggErr != nil {
-		totalCh, totalVol = 0, 0
+		totalCh, totalVol, chapterVolumes = 0, 0, nil
 	}
 
 	title := manga.Data.Attributes.Title["en"]
@@ -117,16 +117,17 @@ func (m *MangaDex) FetchSeries(ctx context.Context, id string) (*model.SeriesMet
 	}
 
 	return &model.SeriesMetadata{
-		Ref:           model.SeriesRef{Provider: model.ProviderMangaDex, ID: id},
-		Title:         title,
-		TotalChapters: totalCh,
-		TotalVolumes:  totalVol,
-		Status:        mapMangaDexStatus(manga.Data.Attributes.Status),
-		CoverImageURL: cover,
-		SiteURL:       "https://mangadex.org/title/" + id,
-		Genres:        genres,
-		Summary:       manga.Data.Attributes.Description["en"],
-		Year:          year,
+		Ref:            model.SeriesRef{Provider: model.ProviderMangaDex, ID: id},
+		Title:          title,
+		TotalChapters:  totalCh,
+		TotalVolumes:   totalVol,
+		Status:         mapMangaDexStatus(manga.Data.Attributes.Status),
+		CoverImageURL:  cover,
+		SiteURL:        "https://mangadex.org/title/" + id,
+		Genres:         genres,
+		Summary:        manga.Data.Attributes.Description["en"],
+		Year:           year,
+		ChapterVolumes: chapterVolumes,
 	}, nil
 }
 
@@ -157,37 +158,49 @@ func (m *MangaDex) fetchManga(ctx context.Context, id string) (*mangaDexMangaRes
 	return &parsed, nil
 }
 
-func (m *MangaDex) fetchAggregate(ctx context.Context, id string) (chapters, volumes int, err error) {
+// fetchAggregate calls GET /manga/{id}/aggregate and returns the total
+// chapter/volume counts plus the chapter->volume mapping itself (chapter
+// number string -> volume number string), built directly from the
+// response's map keys - the aggregate structure's outer key is the volume
+// number, and each volume's "chapters" map is keyed by chapter number, so
+// no need to even unmarshal the chapter detail objects.
+func (m *MangaDex) fetchAggregate(ctx context.Context, id string) (chapters, volumes int, chapterVolumes map[string]string, err error) {
 	if err := m.limiter.Wait(ctx); err != nil {
-		return 0, 0, err
+		return 0, 0, nil, err
 	}
 	u := fmt.Sprintf("%s/manga/%s/aggregate", mangaDexBase, url.PathEscape(id))
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
-		return 0, 0, fmt.Errorf("mangadex: build aggregate request: %w", err)
+		return 0, 0, nil, fmt.Errorf("mangadex: build aggregate request: %w", err)
 	}
 	req.Header.Set("User-Agent", mangaDexUserAgent)
 
 	resp, err := m.client.Do(req)
 	if err != nil {
-		return 0, 0, fmt.Errorf("mangadex: aggregate request failed: %w", err)
+		return 0, 0, nil, fmt.Errorf("mangadex: aggregate request failed: %w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return 0, 0, fmt.Errorf("mangadex: GET /manga/%s/aggregate: status %d", id, resp.StatusCode)
+		return 0, 0, nil, fmt.Errorf("mangadex: GET /manga/%s/aggregate: status %d", id, resp.StatusCode)
 	}
 
 	var parsed mangaDexAggregateResponse
 	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
-		return 0, 0, fmt.Errorf("mangadex: decode aggregate: %w", err)
+		return 0, 0, nil, fmt.Errorf("mangadex: decode aggregate: %w", err)
 	}
+
+	chapterVolumes = map[string]string{}
 	for volKey, v := range parsed.Volumes {
-		if volKey != "none" {
-			volumes++
-		}
 		chapters += len(v.Chapters)
+		if volKey == "none" {
+			continue // chapters not assigned to any volume
+		}
+		volumes++
+		for chKey := range v.Chapters {
+			chapterVolumes[chKey] = volKey
+		}
 	}
-	return chapters, volumes, nil
+	return chapters, volumes, chapterVolumes, nil
 }
 
 func mapMangaDexStatus(s string) model.SeriesStatus {
