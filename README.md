@@ -67,6 +67,7 @@ Docker images are published to
 docker run -d \
   --name mangarium \
   -p 8080:8080 \
+  -e PUID=1000 -e PGID=1000 \
   -v /path/to/your/manga:/library \
   -v ./mangarium-data:/data \
   coolknight/mangarium:latest
@@ -81,6 +82,9 @@ services:
     container_name: mangarium
     ports:
       - "8080:8080"
+    environment:
+      - PUID=1000
+      - PGID=1000
     volumes:
       - /path/to/your/manga:/library
       - ./mangarium-data:/data
@@ -90,6 +94,15 @@ services:
 `/library` is the root Mangarium is allowed to browse and organize — mount your library there
 read-write. `/data` holds its SQLite database (task history/queue, cached provider lookups); mount
 it on a persistent volume so the task queue survives a restart.
+
+Set `PUID`/`PGID` to the user that already owns your manga library on the host (run `id` as that
+user to find out — `1000`/`1000` is the default first regular user on most Linux distros, so it's
+also this image's default). The container starts as root only to fix up ownership of its own
+`/data`, then immediately drops to `PUID:PGID` before running Mangarium — it never touches
+`/library`'s ownership, so `PUID`/`PGID` has to actually match for it to read/write your files.
+This is the same convention tools like Sonarr, Radarr, and Komga use, and it's what makes a fresh
+`/data` bind-mount work even though Docker creates missing bind-mount directories as `root:root` by
+default (which would otherwise make Mangarium fail to create its own SQLite database on first run).
 
 ### Configuration
 
@@ -102,6 +115,7 @@ All configuration is via environment variables:
 | `MANGARIUM_PORT` | `8080` | HTTP port |
 | `MANGARIUM_WORKERS` | `2` | Number of folders organized concurrently |
 | `MANGARIUM_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, or `error` |
+| `PUID` / `PGID` | `1000` / `1000` | User/group Mangarium runs as inside the container — match whoever owns your library on the host |
 
 ### Using the web UI
 

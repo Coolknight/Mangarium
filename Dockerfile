@@ -24,18 +24,24 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
 
 # ---- Runtime stage ----------------------------------------------------
 FROM alpine:3.20
-RUN apk add --no-cache ca-certificates tzdata wget && \
-    addgroup -S mangarium && adduser -S mangarium -G mangarium && \
-    mkdir -p /library /data && chown -R mangarium:mangarium /library /data
+RUN apk add --no-cache ca-certificates tzdata wget su-exec
 
 COPY --from=backend /out/mangarium /usr/local/bin/mangarium
+COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+RUN chmod +x /usr/local/bin/docker-entrypoint.sh
 
-USER mangarium
+# No fixed non-root user/USER directive: the image starts as root and
+# docker-entrypoint.sh drops to PUID:PGID (default 1000:1000, override to
+# match whoever owns your library on the host) before running Mangarium,
+# so it can always write to bind-mounted volumes regardless of who Docker
+# auto-created them as.
 ENV MANGARIUM_LIBRARY_ROOT=/library \
     MANGARIUM_DATA_DIR=/data \
     MANGARIUM_PORT=8080 \
     MANGARIUM_WORKERS=2 \
-    MANGARIUM_LOG_LEVEL=info
+    MANGARIUM_LOG_LEVEL=info \
+    PUID=1000 \
+    PGID=1000
 
 VOLUME ["/library", "/data"]
 EXPOSE 8080
@@ -43,4 +49,4 @@ EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD wget -qO- "http://127.0.0.1:${MANGARIUM_PORT}/api/health" || exit 1
 
-ENTRYPOINT ["/usr/local/bin/mangarium"]
+ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
