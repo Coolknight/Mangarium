@@ -1,3 +1,5 @@
+import type { SeriesRef } from './types'
+
 const rtf = new Intl.RelativeTimeFormat('en', { numeric: 'auto' })
 
 /** Formats an ISO timestamp as a short relative time, e.g. "2m ago". */
@@ -21,4 +23,16 @@ export function baseName(path: string | undefined): string {
   if (!path) return ''
   const parts = path.replace(/\/+$/, '').split('/')
   return parts[parts.length - 1] || path
+}
+
+/** Builds the series page URL for a folder's provider tag. */
+export function providerUrl(ref: SeriesRef): string {
+  switch (ref.provider) {
+    case 'AniList':
+      return `https://anilist.co/manga/${encodeURIComponent(ref.id)}`
+    case 'MangaDex':
+      return `https://mangadex.org/title/${encodeURIComponent(ref.id)}`
+    case 'MangaUpdates':
+      return `https://www.mangaupdates.com/series/${encodeURIComponent(ref.id)}`
+  }
 }

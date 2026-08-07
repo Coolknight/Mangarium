@@ -476,3 +476,34 @@
   gap: 0.6rem;
   margin-top: 1.25rem;
 }
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  margin-bottom: 1rem;
+  font-size: 0.82rem;
+  color: var(--text-dim);
+}
+.field select,
+.field input {
+  background: var(--bg-elevated-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0.5em 0.7em;
+  color: var(--text);
+  font-size: 0.9rem;
+  font-family: inherit;
+}
+.field select:focus,
+.field input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.tag-add-btn {
+  color: var(--text-faint);
+}
+.tag-add-btn:hover {
+  color: var(--accent);
+}
