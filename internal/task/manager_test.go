@@ -2,6 +2,7 @@ package task
 
 import (
 	"archive/zip"
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -11,6 +12,18 @@ import (
 	"github.com/Coolknight/Mangarium/internal/providers"
 	"github.com/Coolknight/Mangarium/internal/store"
 )
+
+// fakeProvider lets tests control exactly what metadata (and warnings) a
+// lookup returns, without hitting a real provider API.
+type fakeProvider struct {
+	name  model.ProviderName
+	fetch func(ctx context.Context, id string) (*model.SeriesMetadata, error)
+}
+
+func (f *fakeProvider) Name() model.ProviderName { return f.name }
+func (f *fakeProvider) FetchSeries(ctx context.Context, id string) (*model.SeriesMetadata, error) {
+	return f.fetch(ctx, id)
+}
 
 func newTestManager(t *testing.T) (*Manager, *store.Store) {
 	t.Helper()
@@ -52,6 +65,69 @@ func waitForStatus(t *testing.T, m *Manager, taskID string, want model.TaskStatu
 	task, _ := m.Get(taskID)
 	t.Fatalf("task %s did not reach status %q within %s, last seen: %+v", taskID, want, timeout, task)
 	return nil
+}
+
+func TestRunSurfacesProviderWarnings(t *testing.T) {
+	root := t.TempDir()
+	seriesDir := filepath.Join(root, "Wistoria {AniList-1}")
+	os.MkdirAll(seriesDir, 0o755)
+	createZip(t, filepath.Join(seriesDir, "capitulo-1.cbz"))
+
+	st, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+
+	calls := 0
+	reg := providers.NewRegistry(nil)
+	reg.Register(&fakeProvider{
+		name: model.ProviderAniList,
+		fetch: func(ctx context.Context, id string) (*model.SeriesMetadata, error) {
+			calls++
+			return &model.SeriesMetadata{
+				Ref:      model.SeriesRef{Provider: model.ProviderAniList, ID: id},
+				Title:    "Wistoria",
+				Warnings: []string{"could not fetch volume/chapter data: simulated failure"},
+			}, nil
+		},
+	})
+
+	m := NewManager(st, reg, 1)
+	m.Start()
+	defer m.Stop()
+
+	task, err := m.Enqueue(seriesDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForStatus(t, m, task.ID, model.TaskCompleted, 5*time.Second)
+
+	logs, err := m.Logs(task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, l := range logs {
+		if l.Kind == "warning" && l.Message == "could not fetch volume/chapter data: simulated failure" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("expected the provider's warning to appear in the task log, got: %+v", logs)
+	}
+
+	// A second task on the same folder must trigger a fresh fetch, not
+	// reuse a cached result - a warned lookup should never be cached, or
+	// the same gap would silently persist for a full day.
+	task2, err := m.Enqueue(seriesDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForStatus(t, m, task2.ID, model.TaskCompleted, 5*time.Second)
+	if calls != 2 {
+		t.Errorf("provider was called %d times, want 2 (a warned result must not be cached)", calls)
+	}
 }
 
 func TestEnqueueAndRunWithoutProviderTag(t *testing.T) {

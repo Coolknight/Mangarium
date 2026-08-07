@@ -236,6 +236,14 @@ func (m *Manager) run(t *model.Task) {
 				Message: fmt.Sprintf("metadata lookup failed (%v); organizing by filename only", err)})
 		} else {
 			log(organizer.ProgressEvent{Kind: organizer.EventInfo, Message: fmt.Sprintf("resolved series metadata: %q", md.Title)})
+			// A successful lookup can still have partial gaps - e.g.
+			// MangaDex's volume/chapter aggregate call failing while the
+			// main series lookup succeeds. Surface those instead of
+			// leaving the log looking clean while volumes silently don't
+			// get grouped.
+			for _, w := range md.Warnings {
+				log(organizer.ProgressEvent{Kind: organizer.EventWarning, Message: w})
+			}
 		}
 	}
 
@@ -254,7 +262,11 @@ func (m *Manager) run(t *model.Task) {
 }
 
 func (m *Manager) resolveMetadata(ref model.SeriesRef) (*model.SeriesMetadata, error) {
-	if cached, err := m.store.GetCachedSeries(ref, seriesCacheTTL); err == nil && cached != nil {
+	// The len(Warnings) == 0 check also self-heals a cache entry that was
+	// already written with a gap by a run before this check existed - it
+	// just gets treated as a cache miss and re-fetched, no manual cache
+	// clearing required.
+	if cached, err := m.store.GetCachedSeries(ref, seriesCacheTTL); err == nil && cached != nil && len(cached.Warnings) == 0 {
 		return cached, nil
 	}
 
@@ -264,8 +276,15 @@ func (m *Manager) resolveMetadata(ref model.SeriesRef) (*model.SeriesMetadata, e
 	if err != nil {
 		return nil, err
 	}
-	if err := m.store.CacheSeries(*md); err != nil {
-		slog.Warn("task: cache series metadata", "ref", ref, "err", err)
+	// Don't cache a partial result for a full day just because it still
+	// counts as a "successful" lookup - a warning means something (e.g.
+	// MangaDex's volume/chapter aggregate call) didn't come back, and a
+	// transient failure like that deserves a fresh attempt next run, not
+	// 24 hours of replaying the same gap.
+	if len(md.Warnings) == 0 {
+		if err := m.store.CacheSeries(*md); err != nil {
+			slog.Warn("task: cache series metadata", "ref", ref, "err", err)
+		}
 	}
 	return md, nil
 }

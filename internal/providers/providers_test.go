@@ -141,6 +141,42 @@ func TestMangaDexFetchSeries(t *testing.T) {
 	}
 }
 
+func TestMangaDexFetchSeriesSurvivesAggregateFailure(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/manga/a1c7c817-4e59-43b7-9365-09675a149a6f", func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"data":{"id":"a1c7c817-4e59-43b7-9365-09675a149a6f","attributes":{"title":{"en":"One Piece"},"status":"ongoing"}}}`))
+	})
+	// Simulates a transient failure on MangaDex's separate aggregate
+	// endpoint - the exact scenario that was silently producing metadata
+	// with no chapter/volume mapping and no indication why.
+	mux.HandleFunc("/manga/a1c7c817-4e59-43b7-9365-09675a149a6f/aggregate", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	old := mangaDexBase
+	mangaDexBase = srv.URL
+	defer func() { mangaDexBase = old }()
+
+	p := NewMangaDex(srv.Client())
+	p.limiter = newRateLimiter(1_000_000)
+
+	md, err := p.FetchSeries(context.Background(), "a1c7c817-4e59-43b7-9365-09675a149a6f")
+	if err != nil {
+		t.Fatalf("FetchSeries should still succeed when only the aggregate call fails: %v", err)
+	}
+	if md.Title != "One Piece" {
+		t.Errorf("Title = %q, want One Piece (from the main lookup, unaffected by the aggregate failure)", md.Title)
+	}
+	if md.ChapterVolumes != nil {
+		t.Errorf("ChapterVolumes = %+v, want nil since the aggregate call failed", md.ChapterVolumes)
+	}
+	if len(md.Warnings) == 0 {
+		t.Error("expected a warning recorded about the failed aggregate call, got none - this failure must not be silent")
+	}
+}
+
 func TestMangaDexRejectsNonUUID(t *testing.T) {
 	p := NewMangaDex(http.DefaultClient)
 	if _, err := p.FetchSeries(context.Background(), "12345"); err == nil {

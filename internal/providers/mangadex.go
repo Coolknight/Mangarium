@@ -80,10 +80,15 @@ func (m *MangaDex) FetchSeries(ctx context.Context, id string) (*model.SeriesMet
 		return nil, err
 	}
 	// Aggregate is best-effort: don't fail the whole lookup just because
-	// chapter/volume counts couldn't be derived from it.
+	// chapter/volume counts couldn't be derived from it. But don't go
+	// silent about it either - record it as a warning so a caller can
+	// surface it, instead of quietly organizing with no volume data and
+	// no indication why.
+	var warnings []string
 	totalCh, totalVol, chapterVolumes, aggErr := m.fetchAggregate(ctx, id)
 	if aggErr != nil {
 		totalCh, totalVol, chapterVolumes = 0, 0, nil
+		warnings = append(warnings, fmt.Sprintf("mangadex: could not fetch volume/chapter data (%v); chapters won't be grouped into volumes unless their own filename or folder says so", aggErr))
 	}
 
 	title := manga.Data.Attributes.Title["en"]
@@ -128,6 +133,7 @@ func (m *MangaDex) FetchSeries(ctx context.Context, id string) (*model.SeriesMet
 		Summary:        manga.Data.Attributes.Description["en"],
 		Year:           year,
 		ChapterVolumes: chapterVolumes,
+		Warnings:       warnings,
 	}, nil
 }
 

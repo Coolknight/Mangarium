@@ -66,6 +66,18 @@ type SeriesMetadata struct {
 	// always takes priority over this - it's a fallback for chapters that
 	// carry no local volume signal at all.
 	ChapterVolumes map[string]string `json:"chapterVolumes,omitempty"`
+
+	// Warnings holds non-fatal problems a provider hit while resolving
+	// this series - e.g. MangaDex's chapter/volume aggregate call failing
+	// while the main series lookup still succeeded. FetchSeries returning
+	// a nil error only means the LOOKUP succeeded well enough to identify
+	// the series; it doesn't mean every field got populated. Without this,
+	// a partial failure like that one was completely silent: the task log
+	// would show a normal "resolved series metadata" message and then
+	// simply never mention volumes again, with no indication anything had
+	// gone wrong. The task manager surfaces each of these as a warning in
+	// the task's log.
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // FileKind classifies a file found inside a series folder.
