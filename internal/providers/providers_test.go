@@ -1,0 +1,203 @@
+package providers
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/Coolknight/Mangarium/internal/model"
+)
+
+func TestAniListFetchSeries(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Variables struct {
+				ID int `json:"id"`
+			} `json:"variables"`
+		}
+		json.NewDecoder(r.Body).Decode(&body)
+		if body.Variables.ID != 223 {
+			t.Errorf("expected id 223, got %d", body.Variables.ID)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"data":{"Media":{
+			"id":223,
+			"title":{"romaji":"Dragon Ball","english":"Dragon Ball","native":"ドラゴンボール"},
+			"chapters":519,
+			"volumes":42,
+			"status":"FINISHED",
+			"description":"A <b>classic</b> manga.",
+			"genres":["Action","Adventure"],
+			"startDate":{"year":1984},
+			"coverImage":{"extraLarge":"https://example.com/cover.jpg","large":"https://example.com/cover-large.jpg"},
+			"siteUrl":"https://anilist.co/manga/223"
+		}}}`))
+	}))
+	defer srv.Close()
+
+	old := aniListEndpoint
+	aniListEndpoint = srv.URL
+	defer func() { aniListEndpoint = old }()
+
+	p := NewAniList(srv.Client())
+	p.limiter = newRateLimiter(1_000_000) // don't slow the test down
+
+	md, err := p.FetchSeries(context.Background(), "223")
+	if err != nil {
+		t.Fatalf("FetchSeries: %v", err)
+	}
+	if md.Title != "Dragon Ball" {
+		t.Errorf("Title = %q, want Dragon Ball", md.Title)
+	}
+	if md.TotalChapters != 519 || md.TotalVolumes != 42 {
+		t.Errorf("TotalChapters/TotalVolumes = %d/%d, want 519/42", md.TotalChapters, md.TotalVolumes)
+	}
+	if md.Status != model.StatusCompleted {
+		t.Errorf("Status = %q, want completed", md.Status)
+	}
+	if md.CoverImageURL != "https://example.com/cover.jpg" {
+		t.Errorf("CoverImageURL = %q", md.CoverImageURL)
+	}
+	if md.Summary != "A classic manga." {
+		t.Errorf("Summary = %q, want stripped HTML", md.Summary)
+	}
+	if md.Year != 1984 {
+		t.Errorf("Year = %d, want 1984", md.Year)
+	}
+}
+
+func TestMangaDexFetchSeries(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/manga/a1c7c817-4e59-43b7-9365-09675a149a6f", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("User-Agent") == "" {
+			t.Error("expected a User-Agent header on MangaDex requests")
+		}
+		w.Write([]byte(`{"data":{
+			"id":"a1c7c817-4e59-43b7-9365-09675a149a6f",
+			"attributes":{
+				"title":{"en":"One Piece"},
+				"description":{"en":"Pirates."},
+				"status":"ongoing",
+				"year":1997,
+				"tags":[{"attributes":{"name":{"en":"Action"},"group":"genre"}}]
+			},
+			"relationships":[
+				{"id":"cover-1","type":"cover_art","attributes":{"fileName":"cover.png"}}
+			]
+		}}`))
+	})
+	mux.HandleFunc("/manga/a1c7c817-4e59-43b7-9365-09675a149a6f/aggregate", func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"volumes":{
+			"1":{"chapters":{"1":{},"2":{}}},
+			"2":{"chapters":{"3":{}}},
+			"none":{"chapters":{"1000":{}}}
+		}}`))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	old := mangaDexBase
+	mangaDexBase = srv.URL
+	defer func() { mangaDexBase = old }()
+
+	p := NewMangaDex(srv.Client())
+	p.limiter = newRateLimiter(1_000_000)
+
+	md, err := p.FetchSeries(context.Background(), "a1c7c817-4e59-43b7-9365-09675a149a6f")
+	if err != nil {
+		t.Fatalf("FetchSeries: %v", err)
+	}
+	if md.Title != "One Piece" {
+		t.Errorf("Title = %q, want One Piece", md.Title)
+	}
+	if md.TotalVolumes != 2 {
+		t.Errorf("TotalVolumes = %d, want 2 (excluding 'none' bucket)", md.TotalVolumes)
+	}
+	if md.TotalChapters != 4 {
+		t.Errorf("TotalChapters = %d, want 4 (2+1+1 across all buckets)", md.TotalChapters)
+	}
+	wantCover := "https://uploads.mangadex.org/covers/a1c7c817-4e59-43b7-9365-09675a149a6f/cover.png"
+	if md.CoverImageURL != wantCover {
+		t.Errorf("CoverImageURL = %q, want %q", md.CoverImageURL, wantCover)
+	}
+	if md.Status != model.StatusOngoing {
+		t.Errorf("Status = %q, want ongoing", md.Status)
+	}
+}
+
+func TestMangaDexRejectsNonUUID(t *testing.T) {
+	p := NewMangaDex(http.DefaultClient)
+	if _, err := p.FetchSeries(context.Background(), "12345"); err == nil {
+		t.Error("expected error for non-UUID MangaDex id")
+	}
+}
+
+func TestMangaUpdatesFetchSeries(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/series/17360452316") {
+			t.Errorf("unexpected path %q", r.URL.Path)
+		}
+		w.Write([]byte(`{
+			"series_id":17360452316,
+			"title":"Naruto",
+			"associated":[{"title":"NARUTO -ナルト-"}],
+			"description":"Ninjas.",
+			"year":"1999",
+			"status":"72 volumes (Complete)",
+			"completed":true,
+			"latest_chapter":700,
+			"genres":[{"genre":"Action"}],
+			"image":{"url":{"original":"https://example.com/naruto.jpg"}}
+		}`))
+	}))
+	defer srv.Close()
+
+	old := mangaUpdatesBase
+	mangaUpdatesBase = srv.URL
+	defer func() { mangaUpdatesBase = old }()
+
+	p := NewMangaUpdates(srv.Client())
+	p.limiter = newRateLimiter(1_000_000)
+
+	md, err := p.FetchSeries(context.Background(), "17360452316")
+	if err != nil {
+		t.Fatalf("FetchSeries: %v", err)
+	}
+	if md.Title != "Naruto" {
+		t.Errorf("Title = %q, want Naruto", md.Title)
+	}
+	if md.TotalVolumes != 72 {
+		t.Errorf("TotalVolumes = %d, want 72 parsed from status text", md.TotalVolumes)
+	}
+	if md.TotalChapters != 700 {
+		t.Errorf("TotalChapters = %d, want 700", md.TotalChapters)
+	}
+	if md.Status != model.StatusCompleted {
+		t.Errorf("Status = %q, want completed", md.Status)
+	}
+	if md.Year != 1999 {
+		t.Errorf("Year = %d, want 1999", md.Year)
+	}
+}
+
+func TestResolveMangaUpdatesID(t *testing.T) {
+	if n, err := resolveMangaUpdatesID("17360452316"); err != nil || n != 17360452316 {
+		t.Errorf("resolveMangaUpdatesID(numeric) = %d, %v", n, err)
+	}
+	if _, err := resolveMangaUpdatesID("ttaew4a"); err != nil {
+		t.Errorf("resolveMangaUpdatesID(slug) should decode base36, got err: %v", err)
+	}
+}
+
+func TestRegistryFetch(t *testing.T) {
+	r := NewRegistry(nil)
+	if _, err := r.Get(model.ProviderAniList); err != nil {
+		t.Errorf("expected AniList to be registered: %v", err)
+	}
+	if _, err := r.Get("NotAProvider"); err == nil {
+		t.Error("expected error for unknown provider")
+	}
+}

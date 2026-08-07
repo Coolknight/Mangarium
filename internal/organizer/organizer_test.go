@@ -1,0 +1,194 @@
+package organizer
+
+import (
+	"archive/zip"
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/Coolknight/Mangarium/internal/comicinfo"
+	"github.com/Coolknight/Mangarium/internal/model"
+	"github.com/Coolknight/Mangarium/internal/scanner"
+)
+
+func TestFormatNumber(t *testing.T) {
+	cases := []struct {
+		n     float64
+		width int
+		want  string
+	}{
+		{1, 3, "001"},
+		{32, 3, "032"},
+		{32.2, 3, "032.2"},
+		{5, 2, "05"},
+		{1032, 3, "1032"},
+	}
+	for _, c := range cases {
+		if got := formatNumber(c.n, c.width); got != c.want {
+			t.Errorf("formatNumber(%v, %d) = %q, want %q", c.n, c.width, got, c.want)
+		}
+	}
+}
+
+func TestComputeWidths(t *testing.T) {
+	f := func(n float64) *float64 { return &n }
+	files := []model.ParsedFile{
+		{Kind: model.FileKindChapterArchive, ChapterNum: f(5)},
+		{Kind: model.FileKindChapterArchive, ChapterNum: f(42), VolumeNum: f(4)},
+	}
+	chW, volW := computeWidths(files, nil)
+	if chW != 3 { // minimum width even though max observed is 42 (2 digits)
+		t.Errorf("chapterWidth = %d, want 3 (minimum)", chW)
+	}
+	if volW != 2 {
+		t.Errorf("volumeWidth = %d, want 2 (minimum)", volW)
+	}
+
+	chW, volW = computeWidths(files, &model.SeriesMetadata{TotalChapters: 1032, TotalVolumes: 103})
+	if chW != 4 {
+		t.Errorf("chapterWidth with provider total 1032 = %d, want 4", chW)
+	}
+	if volW != 3 {
+		t.Errorf("volumeWidth with provider total 103 = %d, want 3", volW)
+	}
+}
+
+func createZip(t *testing.T, path string, files map[string]string) {
+	t.Helper()
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(f)
+	for name, content := range files {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.Write([]byte(content))
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+}
+
+func TestOrganizeEndToEnd(t *testing.T) {
+	root := t.TempDir()
+	seriesDir := filepath.Join(root, "Dragon Ball {AniList-223}")
+	if err := os.MkdirAll(seriesDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	createZip(t, filepath.Join(seriesDir, "Dragon Ball - c001 (v01).cbz"), map[string]string{"001.jpg": "a"})
+	createZip(t, filepath.Join(seriesDir, "Dragon Ball - c002 (v01).cbz"), map[string]string{"001.jpg": "a"})
+	createZip(t, filepath.Join(seriesDir, "Dragon Ball c045.cbz"), map[string]string{"001.jpg": "a"})
+	os.WriteFile(filepath.Join(seriesDir, "Thumbs.db"), []byte("junk"), 0o644)
+
+	sf, err := scanner.ScanSeriesFolder(seriesDir)
+	if err != nil {
+		t.Fatalf("ScanSeriesFolder: %v", err)
+	}
+
+	md := &model.SeriesMetadata{
+		Ref:           *sf.Ref,
+		Title:         "Dragon Ball",
+		TotalChapters: 519,
+		TotalVolumes:  42,
+		Writer:        "Akira Toriyama",
+	}
+
+	var events []ProgressEvent
+	finalPath, err := Organize(context.Background(), sf, md, Options{DropTrashInsideArchives: true}, func(e ProgressEvent) {
+		events = append(events, e)
+	}, nil)
+	if err != nil {
+		t.Fatalf("Organize: %v", err)
+	}
+
+	// Series folder shouldn't be renamed since Options.RenameSeriesFolder was left false.
+	if finalPath != seriesDir {
+		t.Errorf("finalPath = %q, want unchanged %q", finalPath, seriesDir)
+	}
+
+	if _, err := os.Stat(filepath.Join(seriesDir, "Thumbs.db")); !os.IsNotExist(err) {
+		t.Error("Thumbs.db should have been deleted")
+	}
+
+	vol01 := filepath.Join(seriesDir, "Volume 01")
+	if entries, err := os.ReadDir(vol01); err != nil {
+		t.Fatalf("Volume 01 folder missing: %v", err)
+	} else if len(entries) != 2 {
+		t.Errorf("Volume 01 has %d entries, want 2", len(entries))
+	}
+	for _, name := range []string{"Chapter 001.cbz", "Chapter 002.cbz"} {
+		if _, err := os.Stat(filepath.Join(vol01, name)); err != nil {
+			t.Errorf("expected %q in Volume 01: %v", name, err)
+		}
+	}
+	// Chapter 045 has no volume tag, so it should stay at the series root.
+	if _, err := os.Stat(filepath.Join(seriesDir, "Chapter 045.cbz")); err != nil {
+		t.Errorf("expected Chapter 045.cbz at series root: %v", err)
+	}
+
+	ci, err := comicinfo.ReadFromZip(filepath.Join(vol01, "Chapter 001.cbz"))
+	if err != nil || ci == nil {
+		t.Fatalf("ReadFromZip: %v, %+v", err, ci)
+	}
+	if ci.Series != "Dragon Ball" || ci.Writer != "Akira Toriyama" || ci.Volume != 1 || ci.Number != "1" {
+		t.Errorf("ComicInfo = %+v, want Series/Writer/Volume/Number populated", ci)
+	}
+}
+
+func TestOrganizeRespectsShouldStopBetweenFiles(t *testing.T) {
+	root := t.TempDir()
+	seriesDir := filepath.Join(root, "Naruto {AniList-30013}")
+	os.MkdirAll(seriesDir, 0o755)
+	createZip(t, filepath.Join(seriesDir, "c001.cbz"), map[string]string{"1.jpg": "a"})
+	createZip(t, filepath.Join(seriesDir, "c002.cbz"), map[string]string{"1.jpg": "a"})
+	createZip(t, filepath.Join(seriesDir, "c003.cbz"), map[string]string{"1.jpg": "a"})
+
+	sf, err := scanner.ScanSeriesFolder(seriesDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	processed := 0
+	stopAfter := 1
+	_, err = Organize(context.Background(), sf, nil, Options{}, func(e ProgressEvent) {
+		if e.Kind == EventFile {
+			processed++
+		}
+	}, func() bool { return processed >= stopAfter })
+
+	if err != ErrStopped {
+		t.Fatalf("Organize err = %v, want ErrStopped", err)
+	}
+	if processed != stopAfter {
+		t.Errorf("processed %d files, want exactly %d (stop should apply between files only)", processed, stopAfter)
+	}
+}
+
+func TestSanitizeFileName(t *testing.T) {
+	got := sanitizeFileName(`Bad: Name / With * Chars?`)
+	for _, bad := range []string{"/", "*", "?", ":"} {
+		if got != "" && containsRune(got, bad) && bad != " -" {
+			// ':' becomes ' -', so just check the truly forbidden ones.
+			if bad == "/" || bad == "*" || bad == "?" {
+				t.Errorf("sanitizeFileName result %q still contains forbidden char %q", got, bad)
+			}
+		}
+	}
+}
+
+func containsRune(s, sub string) bool {
+	return len(s) >= len(sub) && (func() bool {
+		for i := 0; i+len(sub) <= len(s); i++ {
+			if s[i:i+len(sub)] == sub {
+				return true
+			}
+		}
+		return false
+	})()
+}

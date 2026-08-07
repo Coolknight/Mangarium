@@ -1,0 +1,127 @@
+// Package scanner finds manga/comic series folders on disk. It never
+// mutates the filesystem — that's organizer's job — it only reads directory
+// structure and hands parsed file lists to the rest of the pipeline.
+package scanner
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+
+	"github.com/Coolknight/Mangarium/internal/model"
+	"github.com/Coolknight/Mangarium/internal/parser"
+)
+
+// DirEntry is a lightweight directory listing row used by the frontend's
+// folder browser to let a user navigate the filesystem and pick a library
+// root or specific series folders.
+type DirEntry struct {
+	Name     string           `json:"name"`
+	Path     string           `json:"path"`
+	Ref      *model.SeriesRef `json:"ref,omitempty"`
+	IsTagged bool             `json:"isTagged"`
+}
+
+// ListDir lists the immediate subdirectories of path, sorted by name. It is
+// cheap (a single readdir, no recursion) so it stays fast even when a
+// library root holds thousands of series folders.
+func ListDir(path string) ([]DirEntry, error) {
+	entries, err := os.ReadDir(path)
+	if err != nil {
+		return nil, fmt.Errorf("scanner: read dir %q: %w", path, err)
+	}
+
+	out := make([]DirEntry, 0, len(entries))
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		ref, _ := parser.ParseFolderTag(e.Name())
+		out = append(out, DirEntry{
+			Name:     e.Name(),
+			Path:     filepath.Join(path, e.Name()),
+			Ref:      ref,
+			IsTagged: ref != nil,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out, nil
+}
+
+// ListSeriesFolders is a convenience wrapper over ListDir that returns
+// model.SeriesFolder shells (name/ref/clean title only, no Files) for every
+// immediate subdirectory of root. Used by the frontend's library view to
+// show thousands of series without walking every file up front.
+func ListSeriesFolders(root string) ([]model.SeriesFolder, error) {
+	entries, err := ListDir(root)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]model.SeriesFolder, 0, len(entries))
+	for _, e := range entries {
+		_, clean := parser.ParseFolderTag(e.Name)
+		out = append(out, model.SeriesFolder{
+			Path:       e.Path,
+			Name:       e.Name,
+			Ref:        e.Ref,
+			CleanTitle: clean,
+		})
+	}
+	return out, nil
+}
+
+// ScanSeriesFolder walks a single series folder recursively and parses
+// every file it finds. It descends into subdirectories (so pre-existing
+// "Volume 01" folders are handled) but treats "__MACOSX" and any directory
+// parser.IsTrash flags as junk to be reported, not descended into.
+func ScanSeriesFolder(path string) (model.SeriesFolder, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return model.SeriesFolder{}, fmt.Errorf("scanner: stat %q: %w", path, err)
+	}
+	if !info.IsDir() {
+		return model.SeriesFolder{}, fmt.Errorf("scanner: %q is not a directory", path)
+	}
+
+	name := filepath.Base(path)
+	ref, clean := parser.ParseFolderTag(name)
+
+	sf := model.SeriesFolder{Path: path, Name: name, Ref: ref, CleanTitle: clean}
+
+	err = filepath.WalkDir(path, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if p == path {
+			return nil
+		}
+		rel, relErr := filepath.Rel(path, filepath.Dir(p))
+		if relErr != nil {
+			rel = ""
+		}
+		if rel == "." {
+			rel = ""
+		}
+
+		if d.IsDir() {
+			if parser.IsTrash(d.Name()) {
+				sf.Files = append(sf.Files, model.ParsedFile{
+					Path:   p,
+					RelDir: rel,
+					Kind:   model.FileKindTrash,
+				})
+				return filepath.SkipDir
+			}
+			return nil
+		}
+
+		sf.Files = append(sf.Files, parser.ParseFile(p, rel))
+		return nil
+	})
+	if err != nil {
+		return model.SeriesFolder{}, fmt.Errorf("scanner: walk %q: %w", path, err)
+	}
+
+	return sf, nil
+}

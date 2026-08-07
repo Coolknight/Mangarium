@@ -1,0 +1,12 @@
+.git
+.github
+
+web/node_modules
+web/dist
+
+*.md
+LICENSE
+
+*.db
+*.db-*
+data/

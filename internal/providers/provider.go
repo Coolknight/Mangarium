@@ -1,0 +1,67 @@
+// Package providers fetches normalized series metadata from external
+// catalogs (AniList, MangaDex, MangaUpdates) given the ID parsed out of a
+// folder's "{Provider-ID}" tag.
+package providers
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"time"
+
+	"github.com/Coolknight/Mangarium/internal/model"
+)
+
+// Provider fetches metadata for a single series from one external catalog.
+type Provider interface {
+	Name() model.ProviderName
+	// FetchSeries looks up a series by the provider-specific ID (an
+	// AniList/MangaUpdates integer or a MangaDex UUID, as a string) and
+	// returns normalized metadata.
+	FetchSeries(ctx context.Context, id string) (*model.SeriesMetadata, error)
+}
+
+// Registry looks up a Provider by name.
+type Registry struct {
+	providers map[model.ProviderName]Provider
+}
+
+// NewRegistry builds a registry with the default HTTP-backed providers,
+// all sharing one *http.Client (with a sane timeout) and its own rate
+// limiter tuned to that provider's documented limits.
+func NewRegistry(httpClient *http.Client) *Registry {
+	if httpClient == nil {
+		httpClient = &http.Client{Timeout: 20 * time.Second}
+	}
+	r := &Registry{providers: map[model.ProviderName]Provider{}}
+	r.Register(NewAniList(httpClient))
+	r.Register(NewMangaDex(httpClient))
+	r.Register(NewMangaUpdates(httpClient))
+	return r
+}
+
+func (r *Registry) Register(p Provider) {
+	r.providers[p.Name()] = p
+}
+
+func (r *Registry) Get(name model.ProviderName) (Provider, error) {
+	p, ok := r.providers[name]
+	if !ok {
+		return nil, fmt.Errorf("providers: unknown provider %q", name)
+	}
+	return p, nil
+}
+
+// Fetch is a convenience wrapper: look up the provider named in ref and
+// fetch the series it points to.
+func (r *Registry) Fetch(ctx context.Context, ref model.SeriesRef) (*model.SeriesMetadata, error) {
+	p, err := r.Get(ref.Provider)
+	if err != nil {
+		return nil, err
+	}
+	md, err := p.FetchSeries(ctx, ref.ID)
+	if err != nil {
+		return nil, fmt.Errorf("providers: %s: %w", ref.Provider, err)
+	}
+	return md, nil
+}

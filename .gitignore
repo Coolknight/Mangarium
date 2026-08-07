@@ -1,0 +1,21 @@
+# Build output
+/bin/
+/dist/
+mangarium
+mangarium-*
+
+# Local data (SQLite db + WAL files) if run outside Docker
+/data/
+*.db
+*.db-shm
+*.db-wal
+
+# Go
+*.test
+*.out
+
+# OS/editor cruft
+.DS_Store
+.idea/
+.vscode/
+*.swp

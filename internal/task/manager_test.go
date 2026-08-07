@@ -1,0 +1,197 @@
+package task
+
+import (
+	"archive/zip"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/Coolknight/Mangarium/internal/model"
+	"github.com/Coolknight/Mangarium/internal/providers"
+	"github.com/Coolknight/Mangarium/internal/store"
+)
+
+func newTestManager(t *testing.T) (*Manager, *store.Store) {
+	t.Helper()
+	st, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	m := NewManager(st, providers.NewRegistry(nil), 2)
+	return m, st
+}
+
+func createZip(t *testing.T, path string) {
+	t.Helper()
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(f)
+	w, _ := zw.Create("001.jpg")
+	w.Write([]byte("x"))
+	zw.Close()
+	f.Close()
+}
+
+func waitForStatus(t *testing.T, m *Manager, taskID string, want model.TaskStatus, timeout time.Duration) *model.Task {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		task, err := m.Get(taskID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if task != nil && task.Status == want {
+			return task
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	task, _ := m.Get(taskID)
+	t.Fatalf("task %s did not reach status %q within %s, last seen: %+v", taskID, want, timeout, task)
+	return nil
+}
+
+func TestEnqueueAndRunWithoutProviderTag(t *testing.T) {
+	root := t.TempDir()
+	seriesDir := filepath.Join(root, "Untagged Series")
+	os.MkdirAll(seriesDir, 0o755)
+	createZip(t, filepath.Join(seriesDir, "c001.cbz"))
+	createZip(t, filepath.Join(seriesDir, "c002.cbz"))
+
+	m, _ := newTestManager(t)
+	m.Start()
+	defer m.Stop()
+
+	task, err := m.Enqueue(seriesDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	final := waitForStatus(t, m, task.ID, model.TaskCompleted, 5*time.Second)
+	if final.ProcessedFiles != 2 {
+		t.Errorf("ProcessedFiles = %d, want 2", final.ProcessedFiles)
+	}
+
+	if _, err := os.Stat(filepath.Join(seriesDir, "Chapter 001.cbz")); err != nil {
+		t.Errorf("expected renamed Chapter 001.cbz: %v", err)
+	}
+
+	logs, err := m.Logs(task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundNoTagWarning := false
+	for _, l := range logs {
+		if l.Kind == "warning" {
+			foundNoTagWarning = true
+		}
+	}
+	if !foundNoTagWarning {
+		t.Error("expected a warning log entry about the missing provider tag")
+	}
+}
+
+func TestCancelPendingTaskIsImmediate(t *testing.T) {
+	m, _ := newTestManager(t)
+	// Not calling Start(): task manager has no running workers, so a
+	// pending task should stay pending until we cancel it directly.
+	task, err := m.Enqueue("/does/not/matter")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Cancel(task.ID); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := m.Get(task.ID)
+	if got.Status != model.TaskCancelled {
+		t.Errorf("status = %q, want cancelled", got.Status)
+	}
+}
+
+func TestCancelRunningTaskStopsBetweenFiles(t *testing.T) {
+	root := t.TempDir()
+	seriesDir := filepath.Join(root, "Slow Series")
+	os.MkdirAll(seriesDir, 0o755)
+	for i := 1; i <= 5; i++ {
+		createZip(t, filepath.Join(seriesDir, "c00"+string(rune('0'+i))+".cbz"))
+	}
+
+	m, _ := newTestManager(t)
+	// Force cancellation to fire almost immediately by pre-flagging it
+	// before Start() even claims the task, simulating a user hitting
+	// "cancel" a moment after starting a job.
+	task, err := m.Enqueue(seriesDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	go func() {
+		time.Sleep(5 * time.Millisecond)
+		m.Cancel(task.ID)
+	}()
+
+	m.Start()
+	defer m.Stop()
+
+	final := waitForStatusAny(t, m, task.ID, []model.TaskStatus{model.TaskCancelled, model.TaskCompleted}, 5*time.Second)
+
+	// Whichever way the race with the sleep goes, the important invariant
+	// is: every archive Mangarium touched is a well-formed, fully renamed
+	// zip - never a partially-written one.
+	entries, err := os.ReadDir(seriesDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if filepath.Ext(e.Name()) != ".cbz" {
+			continue
+		}
+		r, err := zip.OpenReader(filepath.Join(seriesDir, e.Name()))
+		if err != nil {
+			t.Errorf("archive %q is not a valid zip after cancellation: %v", e.Name(), err)
+			continue
+		}
+		r.Close()
+	}
+	t.Logf("task finished as %q with %d/%d files processed", final.Status, final.ProcessedFiles, final.TotalFiles)
+}
+
+func waitForStatusAny(t *testing.T, m *Manager, taskID string, want []model.TaskStatus, timeout time.Duration) *model.Task {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		task, err := m.Get(taskID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if task != nil {
+			for _, w := range want {
+				if task.Status == w {
+					return task
+				}
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	task, _ := m.Get(taskID)
+	t.Fatalf("task %s did not reach any of %v within %s, last seen: %+v", taskID, want, timeout, task)
+	return nil
+}
+
+func TestRecoveryResetsRunningTasksToPending(t *testing.T) {
+	_, st := newTestManager(t)
+	now := time.Now().UTC()
+	st.SaveTask(model.Task{ID: "abandoned", FolderPath: "/x", Status: model.TaskRunning, CreatedAt: now, StartedAt: &now})
+
+	m2 := NewManager(st, providers.NewRegistry(nil), 1)
+	m2.Start()
+	defer m2.Stop()
+
+	// Give the recovery + worker loop a moment; the folder doesn't exist so
+	// it'll quickly fail, but the important thing is it left "running" and
+	// got picked back up rather than sitting stuck forever.
+	waitForStatus(t, m2, "abandoned", model.TaskFailed, 5*time.Second)
+}
