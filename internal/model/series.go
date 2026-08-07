@@ -54,6 +54,18 @@ type SeriesMetadata struct {
 	Writer          string       `json:"writer,omitempty"`
 	Publisher       string       `json:"publisher,omitempty"`
 	Year            int          `json:"year,omitempty"`
+
+	// ChapterVolumes maps a chapter number (as a decimal string exactly as
+	// the provider gave it, e.g. "57" or "57.1") to the volume it belongs
+	// to, for providers that expose this - currently only MangaDex's
+	// aggregate endpoint. Keyed by string rather than float64 because a
+	// float64 map can't round-trip through encoding/json (used to cache
+	// this struct in SQLite); organizer.go parses both sides when matching
+	// it against a scanned file's own chapter number. A filename's own
+	// volume marker, or the name of the folder it's already sitting in,
+	// always takes priority over this - it's a fallback for chapters that
+	// carry no local volume signal at all.
+	ChapterVolumes map[string]string `json:"chapterVolumes,omitempty"`
 }
 
 // FileKind classifies a file found inside a series folder.

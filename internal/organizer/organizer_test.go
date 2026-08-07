@@ -74,6 +74,76 @@ func createZip(t *testing.T, path string, files map[string]string) {
 	f.Close()
 }
 
+func TestOrganizeGroupsByProviderChapterVolumeMapping(t *testing.T) {
+	root := t.TempDir()
+	seriesDir := filepath.Join(root, "Wistoria")
+	os.MkdirAll(seriesDir, 0o755)
+
+	// No volume marker anywhere - not in the filename, not in a
+	// containing folder - so the only signal available is provider data.
+	createZip(t, filepath.Join(seriesDir, "capitulo-57.cbz"), map[string]string{"1.jpg": "a"})
+	createZip(t, filepath.Join(seriesDir, "capitulo-58.cbz"), map[string]string{"1.jpg": "a"})
+	createZip(t, filepath.Join(seriesDir, "capitulo-33.cbz"), map[string]string{"1.jpg": "a"})
+
+	sf, err := scanner.ScanSeriesFolder(seriesDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	md := &model.SeriesMetadata{
+		ChapterVolumes: map[string]string{
+			"57": "15",
+			"58": "15",
+			// 33 deliberately omitted, mirroring a real MangaDex "No
+			// Volume" bucket entry - it should stay ungrouped, not error.
+		},
+	}
+
+	finalPath, err := Organize(context.Background(), sf, md, Options{}, nil, nil)
+	if err != nil {
+		t.Fatalf("Organize: %v", err)
+	}
+
+	vol15 := filepath.Join(finalPath, "Volume 15")
+	for _, name := range []string{"Chapter 057.cbz", "Chapter 058.cbz"} {
+		if _, err := os.Stat(filepath.Join(vol15, name)); err != nil {
+			t.Errorf("expected %q inside Volume 15 (from provider data): %v", name, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(finalPath, "Chapter 033.cbz")); err != nil {
+		t.Errorf("expected ungrouped Chapter 033.cbz at series root: %v", err)
+	}
+}
+
+func TestOrganizeFilenameVolumeWinsOverProviderMapping(t *testing.T) {
+	root := t.TempDir()
+	seriesDir := filepath.Join(root, "Wistoria")
+	os.MkdirAll(seriesDir, 0o755)
+
+	// This file's own name says volume 2 - that must win even though the
+	// (deliberately wrong/conflicting, as if stale) provider data says 15.
+	createZip(t, filepath.Join(seriesDir, "capitulo-57 (v02).cbz"), map[string]string{"1.jpg": "a"})
+
+	sf, err := scanner.ScanSeriesFolder(seriesDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	md := &model.SeriesMetadata{ChapterVolumes: map[string]string{"57": "15"}}
+
+	finalPath, err := Organize(context.Background(), sf, md, Options{}, nil, nil)
+	if err != nil {
+		t.Fatalf("Organize: %v", err)
+	}
+
+	if _, err := os.Stat(filepath.Join(finalPath, "Volume 02", "Chapter 057.cbz")); err != nil {
+		t.Errorf("expected the filename's own volume (02) to win over provider data (15): %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(finalPath, "Volume 15")); err == nil {
+		t.Error("Volume 15 should not have been created - the filename's own volume marker should have taken priority")
+	}
+}
+
 func TestOrganizeEndToEnd(t *testing.T) {
 	root := t.TempDir()
 	seriesDir := filepath.Join(root, "Dragon Ball {AniList-223}")

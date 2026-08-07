@@ -131,13 +131,18 @@ func Organize(ctx context.Context, sf model.SeriesFolder, md *model.SeriesMetada
 		}
 	}
 
-	// 4. Figure out zero-padding widths from provider totals, falling back
+	// 4. Fill in volume numbers for chapters that carry no volume signal
+	// of their own (filename or containing folder name) using the
+	// provider's authoritative chapter->volume mapping, when it has one.
+	applyProviderVolumeMapping(sf.Files, md)
+
+	// 5. Figure out zero-padding widths from provider totals, falling back
 	// to the highest chapter/volume number actually found on disk.
 	chapterWidth, volumeWidth := computeWidths(sf.Files, md)
 
 	volumeArchives, chapterArchives := splitArchives(sf.Files)
 
-	// 5. Whole-volume archives: rename in place at the folder root and
+	// 6. Whole-volume archives: rename in place at the folder root and
 	// inject ComicInfo directly, no subfolder needed.
 	for _, f := range volumeArchives {
 		if shouldStop() {
@@ -148,7 +153,7 @@ func Organize(ctx context.Context, sf model.SeriesFolder, md *model.SeriesMetada
 		}
 	}
 
-	// 6. Individual chapters: rename, move into "Volume NN/" if they
+	// 7. Individual chapters: rename, move into "Volume NN/" if they
 	// belong to one, and inject ComicInfo.
 	for _, f := range chapterArchives {
 		if shouldStop() {
@@ -160,6 +165,38 @@ func Organize(ctx context.Context, sf model.SeriesFolder, md *model.SeriesMetada
 	}
 
 	return folderPath, nil
+}
+
+// applyProviderVolumeMapping fills in VolumeNum for chapters that have
+// neither their own filename's volume marker nor a containing folder name
+// that reads as one, using md.ChapterVolumes (currently only ever
+// populated from MangaDex's aggregate endpoint). It never overrides a
+// VolumeNum already set from either of those - both are more direct
+// information about this specific local file than provider data is.
+func applyProviderVolumeMapping(files []model.ParsedFile, md *model.SeriesMetadata) {
+	if md == nil || len(md.ChapterVolumes) == 0 {
+		return
+	}
+
+	lookup := make(map[float64]float64, len(md.ChapterVolumes))
+	for chStr, volStr := range md.ChapterVolumes {
+		ch, chErr := strconv.ParseFloat(chStr, 64)
+		vol, volErr := strconv.ParseFloat(volStr, 64)
+		if chErr == nil && volErr == nil {
+			lookup[ch] = vol
+		}
+	}
+
+	for i := range files {
+		f := &files[i]
+		if f.Kind != model.FileKindChapterArchive || f.VolumeNum != nil || f.ChapterNum == nil {
+			continue
+		}
+		if vol, ok := lookup[*f.ChapterNum]; ok {
+			v := vol
+			f.VolumeNum = &v
+		}
+	}
 }
 
 // computeWidths decides how many digits chapter/volume numbers should be

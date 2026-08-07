@@ -126,6 +126,19 @@ func TestMangaDexFetchSeries(t *testing.T) {
 	if md.Status != model.StatusOngoing {
 		t.Errorf("Status = %q, want ongoing", md.Status)
 	}
+
+	wantChapterVolumes := map[string]string{"1": "1", "2": "1", "3": "2"}
+	if len(md.ChapterVolumes) != len(wantChapterVolumes) {
+		t.Fatalf("ChapterVolumes = %+v, want %+v", md.ChapterVolumes, wantChapterVolumes)
+	}
+	for ch, wantVol := range wantChapterVolumes {
+		if got := md.ChapterVolumes[ch]; got != wantVol {
+			t.Errorf("ChapterVolumes[%q] = %q, want %q", ch, got, wantVol)
+		}
+	}
+	if _, ok := md.ChapterVolumes["1000"]; ok {
+		t.Error("chapter 1000 is in the 'none' bucket and should not appear in ChapterVolumes")
+	}
 }
 
 func TestMangaDexRejectsNonUUID(t *testing.T) {

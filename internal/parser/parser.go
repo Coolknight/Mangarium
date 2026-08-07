@@ -84,24 +84,39 @@ func IsTrash(baseName string) bool {
 
 // decimalSep matches either a "." or "," as the fractional separator in a
 // split-chapter number ("032.5" or, common in Spanish/European-language
-// releases, "032,5"). findNumber normalizes a "," match back to "." before
-// parsing, since strconv.ParseFloat only accepts the latter.
+// releases, "032,5"). Used only by IsVolumeFolderName, which deliberately
+// does NOT also accept "-"/"_" - seeing dash/underscore there is more
+// likely to be an omnibus folder like "Volume 1-3" (volumes 1 through 3)
+// than a decimal volume, and misreading that as "volume 1.3" would be
+// worse than just not recognizing it as a volume marker at all.
 const decimalSep = `[.,]`
+
+// fractionalPart matches the fractional suffix of a split-chapter/volume
+// number within a FILENAME (not a whole folder name - see decimalSep
+// above). "." and "," can be followed by any number of digits ("032.5",
+// "032,5"); "-" and "_" - also seen in the wild, e.g. "capitulo-45-1.cbz"
+// meaning chapter 45.1 - are restricted to exactly one trailing digit.
+// That restriction is deliberate: a single file's own name is almost
+// certainly using "-" as a decimal point if what follows looks like
+// "-1"/"-2", but an unbounded run risks misreading an unrelated
+// dash-separated number - a date stamp ("2020-05-01"), a page range - as
+// part of the chapter number.
+const fractionalPart = `(?:[.,]\d+|[-_]\d)?`
 
 var (
 	// "Vol.01", "Volume 12", "v03" - NOT matching bare words like
 	// "Voltage" because the optional "ol"/"olume" must be followed
 	// immediately by digits (via the mandatory capture group).
-	volRe = regexp.MustCompile(`(?i)\bv(?:ol(?:ume)?)?\.?\s*(\d{1,4}(?:` + decimalSep + `\d+)?)\b`)
+	volRe = regexp.MustCompile(`(?i)\bv(?:ol(?:ume)?)?\.?\s*(\d{1,4}` + fractionalPart + `)\b`)
 
 	// "Ch.001", "Chapter 12", "c045", "c045.5"
-	chRe = regexp.MustCompile(`(?i)\bc(?:h(?:apter)?)?\.?\s*(\d{1,4}(?:` + decimalSep + `\d+)?)\b`)
+	chRe = regexp.MustCompile(`(?i)\bc(?:h(?:apter)?)?\.?\s*(\d{1,4}` + fractionalPart + `)\b`)
 
 	// Fallback bare-number pattern used only when no vol/ch keyword is
 	// found: "045.cbz", "Naruto - 045.5.cbz". Deliberately excludes
 	// tokens immediately preceded by a letter (e.g. "p012", "1920x1080")
 	// by requiring a non-word boundary on both sides.
-	bareNumRe = regexp.MustCompile(`(?:^|[\s\-_])(\d{1,4}(?:` + decimalSep + `\d+)?)(?:[\s\-_.]|$)`)
+	bareNumRe = regexp.MustCompile(`(?:^|[\s\-_])(\d{1,4}` + fractionalPart + `)(?:[\s\-_.]|$)`)
 
 	bracketedRe = regexp.MustCompile(`\[[^\]]*\]|\([^)]*\)`)
 )
@@ -127,8 +142,28 @@ func ParseFile(path, relDir string) model.ParsedFile {
 
 	name := strings.TrimSuffix(base, ext)
 
+	volLoc := volRe.FindStringIndex(name)
 	volNum, hasVol := findNumber(volRe, name)
 	chNum, hasCh := findNumber(chRe, name)
+
+	if !hasCh {
+		// No "c"/"ch"/"chapter" keyword found. Fall back to a bare number
+		// - stripping bracketed release-group/page tags first so we don't
+		// pick up page counts or resolutions from them, and masking out
+		// whatever volRe already matched so a pure volume marker like
+		// "Volume 01" doesn't also get read as a bare chapter number 1.
+		// This matters for names like "capitulo-57 (v02)": "capitulo"
+		// isn't a keyword chRe recognizes, but the file is still chapter
+		// 57 of volume 2, not a whole-volume archive named "Volume 02".
+		masked := name
+		if volLoc != nil {
+			masked = masked[:volLoc[0]] + strings.Repeat(" ", volLoc[1]-volLoc[0]) + masked[volLoc[1]:]
+		}
+		stripped := bracketedRe.ReplaceAllString(masked, " ")
+		if n, ok := findNumber(bareNumRe, stripped); ok {
+			chNum, hasCh = n, true
+		}
+	}
 
 	switch {
 	case hasCh:
@@ -137,26 +172,23 @@ func ParseFile(path, relDir string) model.ParsedFile {
 		if hasVol {
 			pf.VolumeNum = &volNum
 		}
-	case hasVol && !hasCh:
-		// A volume number with no chapter marker means the archive is the
-		// whole volume (e.g. "Dragon Ball Vol.01.cbz").
+	case hasVol:
+		// A volume number with no chapter number anywhere means the
+		// archive is the whole volume (e.g. "Dragon Ball Vol.01.cbz").
 		pf.Kind = model.FileKindVolumeArchive
 		pf.VolumeNum = &volNum
 	default:
-		// No explicit keyword. Fall back to a bare number, stripping
-		// bracketed release-group/page tags first so we don't pick up
-		// page counts or resolutions from them.
-		stripped := bracketedRe.ReplaceAllString(name, " ")
-		if n, ok := findNumber(bareNumRe, stripped); ok {
-			pf.Kind = model.FileKindChapterArchive
-			pf.ChapterNum = &n
-		} else {
-			pf.Kind = model.FileKindOther
-		}
+		pf.Kind = model.FileKindOther
 	}
 
 	return pf
 }
+
+// fractionalSepNormalizer rewrites whichever fractional separator matched
+// (",", "-", or "_") back to "." so strconv.ParseFloat accepts it. Safe to
+// apply blanket-style since a captured number has at most one such
+// character in it (the regexes only ever allow one fractional suffix).
+var fractionalSepNormalizer = strings.NewReplacer(",", ".", "-", ".", "_", ".")
 
 // findNumber returns the last regex match in s (release groups commonly put
 // the chapter number closer to the end, after the series title) parsed as a
@@ -167,7 +199,7 @@ func findNumber(re *regexp.Regexp, s string) (float64, bool) {
 		return 0, false
 	}
 	last := matches[len(matches)-1]
-	n, err := strconv.ParseFloat(strings.Replace(last[1], ",", ".", 1), 64)
+	n, err := strconv.ParseFloat(fractionalSepNormalizer.Replace(last[1]), 64)
 	if err != nil {
 		return 0, false
 	}
