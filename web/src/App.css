@@ -138,7 +138,14 @@
 }
 
 .entry-list {
-  overflow: hidden;
+  /* flex: 1 + min-height: 0 lets this shrink below its content size inside
+     the .library flex column, so IT scrolls internally (overflow-y: auto)
+     instead of clipping folders past whatever height happens to fit, or
+     growing the whole page and scrolling the toolbar/Organize button out
+     of view with it. */
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
 }
 
 .entry-row {
@@ -162,6 +169,10 @@
   text-transform: uppercase;
   letter-spacing: 0.04em;
   font-weight: 600;
+  position: sticky;
+  top: 0;
+  background: var(--bg-elevated);
+  z-index: 1;
 }
 
 .entry-name {
