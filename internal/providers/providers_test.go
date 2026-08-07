@@ -11,6 +11,46 @@ import (
 	"github.com/Coolknight/Mangarium/internal/model"
 )
 
+func TestAniListSearch(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Variables struct {
+				Search string `json:"search"`
+			} `json:"variables"`
+		}
+		json.NewDecoder(r.Body).Decode(&body)
+		if body.Variables.Search != "Wistoria" {
+			t.Errorf("expected search=Wistoria, got %q", body.Variables.Search)
+		}
+		w.Write([]byte(`{"data":{"Page":{"media":[
+			{"id":125116,"title":{"romaji":"Tsue to Tsurugi no Wistoria","english":"Wistoria: Wand and Sword"},"coverImage":{"medium":"https://example.com/small.jpg"},"status":"RELEASING","startDate":{"year":2020}},
+			{"id":179357,"title":{"romaji":"Wistoria Grim Actor","english":null},"coverImage":{"medium":""},"status":"RELEASING","startDate":{"year":2024}}
+		]}}}`))
+	}))
+	defer srv.Close()
+
+	old := aniListEndpoint
+	aniListEndpoint = srv.URL
+	defer func() { aniListEndpoint = old }()
+
+	p := NewAniList(srv.Client())
+	p.limiter = newRateLimiter(1_000_000)
+
+	results, err := p.Search(context.Background(), "Wistoria")
+	if err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+	if len(results) != 2 {
+		t.Fatalf("got %d results, want 2", len(results))
+	}
+	if results[0].Title != "Wistoria: Wand and Sword" || results[0].Ref.ID != "125116" {
+		t.Errorf("results[0] = %+v", results[0])
+	}
+	if results[1].Title != "Wistoria Grim Actor" {
+		t.Errorf("results[1] title = %q, want fallback to romaji when english is null", results[1].Title)
+	}
+}
+
 func TestAniListFetchSeries(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
@@ -177,6 +217,50 @@ func TestMangaDexFetchSeriesSurvivesAggregateFailure(t *testing.T) {
 	}
 }
 
+func TestMangaDexSearch(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.URL.Query().Get("title"); got != "Wistoria" {
+			t.Errorf("expected title=Wistoria query param, got %q", got)
+		}
+		if r.Header.Get("User-Agent") == "" {
+			t.Error("expected a User-Agent header on MangaDex search requests")
+		}
+		w.Write([]byte(`{"data":[
+			{
+				"id":"e43a7f5b-6ae7-478d-a4d5-53c8dc3ce52f",
+				"attributes":{"title":{"ja-ro":"Tsue to Tsurugi no Wistoria"},"altTitles":[{"en":"Wistoria: Wand and Sword"}],"status":"ongoing","year":2020},
+				"relationships":[{"id":"c1","type":"cover_art","attributes":{"fileName":"cover.png"}}]
+			}
+		]}`))
+	}))
+	defer srv.Close()
+
+	old := mangaDexBase
+	mangaDexBase = srv.URL
+	defer func() { mangaDexBase = old }()
+
+	p := NewMangaDex(srv.Client())
+	p.limiter = newRateLimiter(1_000_000)
+
+	results, err := p.Search(context.Background(), "Wistoria")
+	if err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+	if len(results) != 1 {
+		t.Fatalf("got %d results, want 1", len(results))
+	}
+	if results[0].Title != "Wistoria: Wand and Sword" {
+		t.Errorf("Title = %q, want the altTitles English fallback", results[0].Title)
+	}
+	wantCover := "https://uploads.mangadex.org/covers/e43a7f5b-6ae7-478d-a4d5-53c8dc3ce52f/cover.png.256.jpg"
+	if results[0].CoverImageURL != wantCover {
+		t.Errorf("CoverImageURL = %q, want %q", results[0].CoverImageURL, wantCover)
+	}
+	if results[0].Ref.Provider != model.ProviderMangaDex || results[0].Ref.ID != "e43a7f5b-6ae7-478d-a4d5-53c8dc3ce52f" {
+		t.Errorf("Ref = %+v", results[0].Ref)
+	}
+}
+
 func TestMangaDexRejectsNonUUID(t *testing.T) {
 	p := NewMangaDex(http.DefaultClient)
 	if _, err := p.FetchSeries(context.Background(), "12345"); err == nil {
@@ -229,6 +313,43 @@ func TestMangaUpdatesFetchSeries(t *testing.T) {
 	}
 	if md.Year != 1999 {
 		t.Errorf("Year = %d, want 1999", md.Year)
+	}
+}
+
+func TestMangaUpdatesSearch(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			t.Errorf("expected POST, got %s", r.Method)
+		}
+		var body struct {
+			Search string `json:"search"`
+		}
+		json.NewDecoder(r.Body).Decode(&body)
+		if body.Search != "Wistoria" {
+			t.Errorf("expected search=Wistoria in body, got %q", body.Search)
+		}
+		w.Write([]byte(`{"total_hits":1,"page":1,"per_page":12,"results":[
+			{"record":{"series_id":32295189380,"title":"Tsue to Tsurugi no Wistoria","year":"2020","image":{"url":{"thumb":"https://example.com/thumb.jpg"}}}}
+		]}`))
+	}))
+	defer srv.Close()
+
+	old := mangaUpdatesBase
+	mangaUpdatesBase = srv.URL
+	defer func() { mangaUpdatesBase = old }()
+
+	p := NewMangaUpdates(srv.Client())
+	p.limiter = newRateLimiter(1_000_000)
+
+	results, err := p.Search(context.Background(), "Wistoria")
+	if err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+	if len(results) != 1 {
+		t.Fatalf("got %d results, want 1", len(results))
+	}
+	if results[0].Ref.ID != "32295189380" || results[0].Title != "Tsue to Tsurugi no Wistoria" || results[0].Year != 2020 {
+		t.Errorf("results[0] = %+v", results[0])
 	}
 }
 

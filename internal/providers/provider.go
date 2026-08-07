@@ -19,6 +19,9 @@ type Provider interface {
 	// AniList/MangaUpdates integer or a MangaDex UUID, as a string) and
 	// returns normalized metadata.
 	FetchSeries(ctx context.Context, id string) (*model.SeriesMetadata, error)
+	// Search looks up series by title, for the "search and pick" tagging
+	// flow - the user never has to find and copy a raw ID by hand.
+	Search(ctx context.Context, query string) ([]model.SearchResult, error)
 }
 
 // Registry looks up a Provider by name.
@@ -64,4 +67,17 @@ func (r *Registry) Fetch(ctx context.Context, ref model.SeriesRef) (*model.Serie
 		return nil, fmt.Errorf("providers: %s: %w", ref.Provider, err)
 	}
 	return md, nil
+}
+
+// Search is a convenience wrapper: look up the named provider and search it.
+func (r *Registry) Search(ctx context.Context, name model.ProviderName, query string) ([]model.SearchResult, error) {
+	p, err := r.Get(name)
+	if err != nil {
+		return nil, err
+	}
+	results, err := p.Search(ctx, query)
+	if err != nil {
+		return nil, fmt.Errorf("providers: %s: %w", name, err)
+	}
+	return results, nil
 }

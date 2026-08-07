@@ -70,11 +70,17 @@ func TestParseFile(t *testing.T) {
 		{"capitulo-45-1.cbz", model.FileKindChapterArchive, nil, f(45.1)},
 		{"capitulo_45_1.cbz", model.FileKindChapterArchive, nil, f(45.1)},
 		{"Ch.32-5.cbz", model.FileKindChapterArchive, nil, f(32.5)},
-		// The dash-decimal restriction to a single trailing digit means a
-		// two-digit dash-separated number (as in a date, "2020-05-01") isn't
-		// swallowed into the fractional part - not a perfect read of a date
-		// either way, but no worse than before this feature existed.
-		{"capitulo-45-12.cbz", model.FileKindChapterArchive, nil, f(45)},
+		// Real-world case: a chapter split into many parts runs past a
+		// single digit ("chapter-175-5" through "chapter-175-19" and
+		// beyond) - two-digit dash suffixes must resolve correctly too.
+		{"chapter-175-9.cbz", model.FileKindChapterArchive, nil, f(175.9)},
+		{"chapter-175-10.cbz", model.FileKindChapterArchive, nil, f(175.1)},
+		{"chapter-175-19.cbz", model.FileKindChapterArchive, nil, f(175.19)},
+		// Three digits is past the cap, so this still falls back to
+		// reading just the integer part rather than treating "-123" as a
+		// three-digit fraction (which would risk swallowing a date like
+		// "2020-05-01" or "series-123-456" wholesale).
+		{"capitulo-45-123.cbz", model.FileKindChapterArchive, nil, f(45)},
 		{"Thumbs.db", model.FileKindTrash, nil, nil},
 		{".DS_Store", model.FileKindTrash, nil, nil},
 		{"series.nfo", model.FileKindOther, nil, nil},

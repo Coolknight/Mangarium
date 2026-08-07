@@ -1,20 +1,12 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
-import type { ProviderName } from '../types'
-import { ApiError } from '../api'
+import type { ProviderName, SearchResult } from '../types'
+import { ApiError, searchProvider } from '../api'
 
-const PROVIDER_HINTS: Record<ProviderName, { label: string; placeholder: string; help: string }> = {
-  AniList: { label: 'AniList', placeholder: '30013', help: 'the number in anilist.co/manga/<id>' },
-  MangaDex: {
-    label: 'MangaDex',
-    placeholder: 'a1c7c817-4e59-43b7-9365-09675a149a6f',
-    help: 'the UUID in mangadex.org/title/<id>',
-  },
-  MangaUpdates: {
-    label: 'MangaUpdates',
-    placeholder: '17360452316',
-    help: 'the number in mangaupdates.com/series/<id>',
-  },
+const PROVIDER_LABELS: Record<ProviderName, string> = {
+  AniList: 'AniList',
+  MangaDex: 'MangaDex',
+  MangaUpdates: 'MangaUpdates',
 }
 
 interface Props {
@@ -23,72 +15,142 @@ interface Props {
   onDismiss: () => void
 }
 
+/** Strips bracketed/parenthesized tags ("[Group]", "(2020)") out of a raw
+ * folder name so the default search query reads like a plain title. */
+function defaultQuery(folderName: string): string {
+  return folderName
+    .replace(/\[[^\]]*\]|\([^)]*\)/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
 /**
- * Lets the user tag an untagged library folder with a provider + ID so
- * Mangarium can identify it on the next organize run. Only renames the
+ * Lets the user tag an untagged library folder by searching a provider for
+ * the series (defaulting to the folder's own name) and picking a result,
+ * instead of having to go find and copy a raw ID by hand. Only renames the
  * folder - metadata isn't fetched until organize actually runs.
  */
 export function AddTagDialog({ folderName, onSubmit, onDismiss }: Props) {
   const [provider, setProvider] = useState<ProviderName>('AniList')
-  const [id, setId] = useState('')
-  const [submitting, setSubmitting] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [query, setQuery] = useState(() => defaultQuery(folderName))
+  const [results, setResults] = useState<SearchResult[] | null>(null)
+  const [searching, setSearching] = useState(false)
+  const [searchError, setSearchError] = useState<string | null>(null)
+  const [taggingID, setTaggingID] = useState<string | null>(null)
+  const [tagError, setTagError] = useState<string | null>(null)
 
-  const hint = PROVIDER_HINTS[provider]
-
-  async function handleSubmit(e: FormEvent) {
-    e.preventDefault()
-    const trimmed = id.trim()
-    if (!trimmed || submitting) return
-    setSubmitting(true)
-    setError(null)
+  async function runSearch(p: ProviderName, q: string) {
+    const trimmed = q.trim()
+    if (!trimmed) {
+      setResults([])
+      return
+    }
+    setSearching(true)
+    setSearchError(null)
     try {
-      await onSubmit(provider, trimmed)
+      const { results } = await searchProvider(p, trimmed)
+      setResults(results)
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : String(err))
-      setSubmitting(false)
+      setSearchError(err instanceof ApiError ? err.message : String(err))
+      setResults([])
+    } finally {
+      setSearching(false)
+    }
+  }
+
+  // Search once automatically on open, using the folder's own name - the
+  // common case needs zero typing.
+  useEffect(() => {
+    runSearch(provider, query)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  function handleProviderChange(p: ProviderName) {
+    setProvider(p)
+    runSearch(p, query)
+  }
+
+  function handleSearchSubmit(e: FormEvent) {
+    e.preventDefault()
+    runSearch(provider, query)
+  }
+
+  async function handlePick(result: SearchResult) {
+    setTaggingID(result.ref.id)
+    setTagError(null)
+    try {
+      await onSubmit(result.ref.provider, result.ref.id)
+    } catch (err) {
+      setTagError(err instanceof ApiError ? err.message : String(err))
+      setTaggingID(null)
     }
   }
 
   return (
     <div className="dialog-backdrop" onClick={onDismiss}>
-      <form className="dialog card" onClick={(e) => e.stopPropagation()} onSubmit={handleSubmit}>
+      <div className="dialog dialog-search card" onClick={(e) => e.stopPropagation()}>
         <h3>Tag &quot;{folderName}&quot;</h3>
-        <p>Tell Mangarium which series this is so it can fetch metadata and a poster when you organize it.</p>
+        <p>Search for the series so Mangarium can identify it - pick the right result below to tag the folder.</p>
 
-        <label className="field">
-          <span>Provider</span>
-          <select value={provider} onChange={(e) => setProvider(e.target.value as ProviderName)}>
-            {Object.keys(PROVIDER_HINTS).map((p) => (
+        <form className="search-bar" onSubmit={handleSearchSubmit}>
+          <select value={provider} onChange={(e) => handleProviderChange(e.target.value as ProviderName)}>
+            {(Object.keys(PROVIDER_LABELS) as ProviderName[]).map((p) => (
               <option key={p} value={p}>
-                {PROVIDER_HINTS[p as ProviderName].label}
+                {PROVIDER_LABELS[p]}
               </option>
             ))}
           </select>
-        </label>
-
-        <label className="field">
-          <span>ID ({hint.help})</span>
           <input
-            value={id}
-            onChange={(e) => setId(e.target.value)}
-            placeholder={hint.placeholder}
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Series title…"
             autoFocus
             spellCheck={false}
           />
-        </label>
+          <button type="submit" className="btn btn-sm" disabled={searching || !query.trim()}>
+            {searching ? 'Searching…' : 'Search'}
+          </button>
+        </form>
 
-        {error && <div className="alert alert-error">{error}</div>}
+        {searchError && <div className="alert alert-error">{searchError}</div>}
+        {tagError && <div className="alert alert-error">{tagError}</div>}
+
+        <div className="search-results">
+          {searching && <div className="empty-state">Searching…</div>}
+          {!searching && results !== null && results.length === 0 && !searchError && (
+            <div className="empty-state">No results. Try different search terms above.</div>
+          )}
+          {!searching &&
+            results?.map((r) => (
+              <button
+                key={`${r.ref.provider}-${r.ref.id}`}
+                type="button"
+                className="search-result-row"
+                disabled={taggingID !== null}
+                onClick={() => handlePick(r)}
+              >
+                {r.coverImageUrl ? (
+                  <img src={r.coverImageUrl} alt="" className="search-result-cover" />
+                ) : (
+                  <div className="search-result-cover search-result-cover-placeholder">📖</div>
+                )}
+                <div className="search-result-info">
+                  <span className="search-result-title">{r.title}</span>
+                  <span className="search-result-meta">
+                    {[r.year, r.status].filter(Boolean).join(' · ') || ' '}
+                  </span>
+                </div>
+                <span className="search-result-id">{taggingID === r.ref.id ? 'Tagging…' : `#${r.ref.id}`}</span>
+              </button>
+            ))}
+        </div>
 
         <div className="dialog-actions">
           <button type="button" className="btn" onClick={onDismiss}>
             Cancel
           </button>
-          <button type="submit" className="btn btn-primary" disabled={submitting || !id.trim()}>
-            {submitting ? 'Tagging…' : 'Add tag'}
-          </button>
         </div>
-      </form>
+      </div>
     </div>
   )
 }

@@ -23,6 +23,14 @@ export interface BrowseResponse {
   entries: DirEntry[]
 }
 
+export interface SearchResult {
+  ref: SeriesRef
+  title: string
+  coverImageUrl?: string
+  year?: number
+  status?: string
+}
+
 export type TaskStatus =
   | 'pending'
   | 'running'

@@ -4,6 +4,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,9 +12,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/Coolknight/Mangarium/internal/model"
 	"github.com/Coolknight/Mangarium/internal/parser"
+	"github.com/Coolknight/Mangarium/internal/providers"
 	"github.com/Coolknight/Mangarium/internal/scanner"
 	"github.com/Coolknight/Mangarium/internal/task"
 )
@@ -21,6 +24,7 @@ import (
 // Handler serves Mangarium's REST API under /api/.
 type Handler struct {
 	tasks       *task.Manager
+	providers   *providers.Registry
 	libraryRoot string
 	version     string
 }
@@ -31,12 +35,12 @@ type Handler struct {
 // /library), configured via the MANGARIUM_LIBRARY_ROOT env var. version is
 // surfaced via /api/health and /api/config so it's possible to confirm
 // exactly which build is running instead of inferring it from behavior.
-func New(tasks *task.Manager, libraryRoot, version string) *Handler {
+func New(tasks *task.Manager, reg *providers.Registry, libraryRoot, version string) *Handler {
 	root, err := filepath.Abs(libraryRoot)
 	if err != nil {
 		root = libraryRoot
 	}
-	return &Handler{tasks: tasks, libraryRoot: filepath.Clean(root), version: version}
+	return &Handler{tasks: tasks, providers: reg, libraryRoot: filepath.Clean(root), version: version}
 }
 
 // Register mounts every API route on mux.
@@ -44,6 +48,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/health", h.handleHealth)
 	mux.HandleFunc("GET /api/config", h.handleGetConfig)
 	mux.HandleFunc("GET /api/browse", h.handleBrowse)
+	mux.HandleFunc("GET /api/search", h.handleSearch)
 	mux.HandleFunc("POST /api/tag", h.handleTagFolder)
 
 	mux.HandleFunc("POST /api/tasks", h.handleCreateTasks)
@@ -103,6 +108,26 @@ func (h *Handler) handleBrowse(w http.ResponseWriter, r *http.Request) {
 		"root":    h.libraryRoot,
 		"entries": entries,
 	})
+}
+
+// handleSearch looks up series by title on the given provider, for the
+// "search and pick" tagging flow in the Library UI.
+func (h *Handler) handleSearch(w http.ResponseWriter, r *http.Request) {
+	providerName := model.ProviderName(r.URL.Query().Get("provider"))
+	query := strings.TrimSpace(r.URL.Query().Get("query"))
+	if query == "" {
+		writeError(w, http.StatusBadRequest, errors.New("query must not be empty"))
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	results, err := h.providers.Search(ctx, providerName, query)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"results": results})
 }
 
 type tagFolderRequest struct {

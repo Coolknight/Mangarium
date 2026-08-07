@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Coolknight/Mangarium/internal/api"
+	"github.com/Coolknight/Mangarium/internal/providers"
 	"github.com/Coolknight/Mangarium/internal/task"
 	"github.com/Coolknight/Mangarium/web"
 )
@@ -20,10 +21,10 @@ import (
 // index.html so a hard refresh on a client-side route still works. version
 // is surfaced via the API (see internal/api) so it's easy to confirm which
 // build is actually running.
-func New(tasks *task.Manager, libraryRoot, version string) (http.Handler, error) {
+func New(tasks *task.Manager, reg *providers.Registry, libraryRoot, version string) (http.Handler, error) {
 	mux := http.NewServeMux()
 
-	api.New(tasks, libraryRoot, version).Register(mux)
+	api.New(tasks, reg, libraryRoot, version).Register(mux)
 
 	dist, err := web.DistFS()
 	if err != nil {

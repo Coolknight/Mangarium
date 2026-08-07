@@ -55,7 +55,7 @@ func main() {
 	manager.Start()
 	defer manager.Stop()
 
-	handler, err := server.New(manager, cfg.libraryRoot, version)
+	handler, err := server.New(manager, registry, cfg.libraryRoot, version)
 	if err != nil {
 		slog.Error("build server", "err", err)
 		os.Exit(1)

@@ -31,6 +31,18 @@ const aniListQuery = `query ($id: Int) {
   }
 }`
 
+const aniListSearchQuery = `query ($search: String) {
+  Page(page: 1, perPage: 10) {
+    media(search: $search, type: MANGA) {
+      id
+      title { romaji english native }
+      coverImage { medium }
+      status
+      startDate { year }
+    }
+  }
+}`
+
 // AniList queries the public AniList GraphQL API (https://graphql.anilist.co).
 // No API key is needed for read-only Media queries.
 type AniList struct {
@@ -167,6 +179,88 @@ func (a *AniList) FetchSeries(ctx context.Context, id string) (*model.SeriesMeta
 		md.Year = *m.StartDate.Year
 	}
 	return md, nil
+}
+
+type aniListSearchResponse struct {
+	Data struct {
+		Page struct {
+			Media []struct {
+				ID    int `json:"id"`
+				Title struct {
+					Romaji  string `json:"romaji"`
+					English string `json:"english"`
+					Native  string `json:"native"`
+				} `json:"title"`
+				CoverImage struct {
+					Medium string `json:"medium"`
+				} `json:"coverImage"`
+				Status    string `json:"status"`
+				StartDate struct {
+					Year *int `json:"year"`
+				} `json:"startDate"`
+			} `json:"media"`
+		} `json:"Page"`
+	} `json:"data"`
+	Errors []struct {
+		Message string `json:"message"`
+	} `json:"errors"`
+}
+
+func (a *AniList) Search(ctx context.Context, query string) ([]model.SearchResult, error) {
+	if err := a.limiter.Wait(ctx); err != nil {
+		return nil, err
+	}
+
+	body, err := json.Marshal(map[string]any{
+		"query":     aniListSearchQuery,
+		"variables": map[string]any{"search": query},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("anilist: marshal request: %w", err)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, aniListEndpoint, bytes.NewReader(body))
+	if err != nil {
+		return nil, fmt.Errorf("anilist: build request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := a.client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("anilist: request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	var parsed aniListSearchResponse
+	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
+		return nil, fmt.Errorf("anilist: decode response: %w", err)
+	}
+	if len(parsed.Errors) > 0 {
+		return nil, fmt.Errorf("anilist: api error: %s", parsed.Errors[0].Message)
+	}
+
+	results := make([]model.SearchResult, 0, len(parsed.Data.Page.Media))
+	for _, m := range parsed.Data.Page.Media {
+		title := m.Title.English
+		if title == "" {
+			title = m.Title.Romaji
+		}
+		if title == "" {
+			title = m.Title.Native
+		}
+		r := model.SearchResult{
+			Ref:           model.SeriesRef{Provider: model.ProviderAniList, ID: strconv.Itoa(m.ID)},
+			Title:         title,
+			CoverImageURL: m.CoverImage.Medium,
+			Status:        mapAniListStatus(m.Status),
+		}
+		if m.StartDate.Year != nil {
+			r.Year = *m.StartDate.Year
+		}
+		results = append(results, r)
+	}
+	return results, nil
 }
 
 func mapAniListStatus(s string) model.SeriesStatus {

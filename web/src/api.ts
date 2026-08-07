@@ -1,4 +1,4 @@
-import type { BrowseResponse, ProviderName, SeriesRef, Task, TaskLogEntry } from './types'
+import type { BrowseResponse, ProviderName, SearchResult, SeriesRef, Task, TaskLogEntry } from './types'
 
 class ApiError extends Error {
   status: number
@@ -60,6 +60,11 @@ export function createTasks(
 
 export function cancelTask(id: string): Promise<Task> {
   return request(`/api/tasks/${encodeURIComponent(id)}/cancel`, { method: 'POST' })
+}
+
+export function searchProvider(provider: ProviderName, query: string): Promise<{ results: SearchResult[] }> {
+  const qs = new URLSearchParams({ provider, query }).toString()
+  return request(`/api/search?${qs}`)
 }
 
 export function tagFolder(
