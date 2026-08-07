@@ -141,6 +141,55 @@ func TestOrganizeEndToEnd(t *testing.T) {
 	}
 }
 
+func TestOrganizeRenamesFolderBeforeMovingFiles(t *testing.T) {
+	root := t.TempDir()
+	// Folder name deliberately differs from (and has different tag casing
+	// than) the official title, so RenameSeriesFolder actually triggers a
+	// rename before any chapter gets touched - this exact ordering is what
+	// triggered the original bug: chapters were moved using their stale
+	// pre-rename absolute path, which no longer existed once the parent
+	// directory itself had already been renamed out from under them.
+	seriesDir := filepath.Join(root, "Wistoria {anilist-125116}")
+	if err := os.MkdirAll(seriesDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	createZip(t, filepath.Join(seriesDir, "capitulo-1.cbz"), map[string]string{"1.jpg": "a"})
+	createZip(t, filepath.Join(seriesDir, "capitulo-2.cbz"), map[string]string{"1.jpg": "a"})
+
+	sf, err := scanner.ScanSeriesFolder(seriesDir)
+	if err != nil {
+		t.Fatalf("ScanSeriesFolder: %v", err)
+	}
+
+	md := &model.SeriesMetadata{Ref: *sf.Ref, Title: "Wistoria: Wand and Sword"}
+
+	var events []ProgressEvent
+	finalPath, err := Organize(context.Background(), sf, md, DefaultOptions(), func(e ProgressEvent) {
+		events = append(events, e)
+	}, nil)
+	if err != nil {
+		t.Fatalf("Organize: %v", err)
+	}
+
+	wantPath := filepath.Join(root, "Wistoria - Wand and Sword {AniList-125116}")
+	if finalPath != wantPath {
+		t.Fatalf("finalPath = %q, want %q", finalPath, wantPath)
+	}
+
+	for _, name := range []string{"Chapter 001.cbz", "Chapter 002.cbz"} {
+		if _, err := os.Stat(filepath.Join(wantPath, name)); err != nil {
+			t.Errorf("expected %q in the renamed folder: %v", name, err)
+		}
+	}
+
+	for _, e := range events {
+		if e.Kind == EventError || e.Kind == EventWarning {
+			t.Errorf("unexpected %s event (chapters should move cleanly after the rename): %s", e.Kind, e.Message)
+		}
+	}
+}
+
 func TestOrganizeRespectsShouldStopBetweenFiles(t *testing.T) {
 	root := t.TempDir()
 	seriesDir := filepath.Join(root, "Naruto {AniList-30013}")

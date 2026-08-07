@@ -279,23 +279,36 @@ func sanitizeFileName(name string) string {
 	return strings.TrimSpace(name)
 }
 
+// currentPath resolves where a scanned file actually lives right now. It
+// can differ from f.Path (captured when the folder was scanned, before
+// Organize ran) if the series folder itself got renamed to the official
+// title in the meantime: os.Rename moves the whole directory in one shot,
+// so every file's true location is folderRoot (the up-to-date root) plus
+// its relative directory plus its own base name - never the stale
+// absolute path recorded at scan time.
+func currentPath(folderRoot string, f model.ParsedFile) string {
+	return filepath.Join(folderRoot, f.RelDir, filepath.Base(f.Path))
+}
+
 func processVolumeArchive(f model.ParsedFile, folderRoot string, volumeWidth int, md *model.SeriesMetadata, opts Options, progress func(ProgressEvent)) error {
+	srcPath := currentPath(folderRoot, f)
 	volNum := numOrZero(f.VolumeNum)
 	newBase := volumeFolderName(volNum, volumeWidth) + f.Ext
 	destPath := filepath.Join(folderRoot, newBase)
 
-	if err := writeComicInfoIfSupported(f.Path, md, "", int(volNum), opts); err != nil {
-		progress(ProgressEvent{Kind: EventWarning, File: f.Path, Message: err.Error()})
+	if err := writeComicInfoIfSupported(srcPath, md, "", int(volNum), opts); err != nil {
+		progress(ProgressEvent{Kind: EventWarning, File: srcPath, Message: err.Error()})
 	}
 
-	if err := moveFile(f.Path, destPath); err != nil {
-		return fmt.Errorf("move %q -> %q: %w", f.Path, destPath, err)
+	if err := moveFile(srcPath, destPath); err != nil {
+		return fmt.Errorf("move %q -> %q: %w", srcPath, destPath, err)
 	}
 	progress(ProgressEvent{Kind: EventFile, File: destPath, Message: fmt.Sprintf("organized volume archive as %q", newBase)})
 	return nil
 }
 
 func processChapterArchive(f model.ParsedFile, folderRoot string, chapterWidth, volumeWidth int, md *model.SeriesMetadata, opts Options, progress func(ProgressEvent)) error {
+	srcPath := currentPath(folderRoot, f)
 	chNum := numOrZero(f.ChapterNum)
 	newBase := "Chapter " + formatNumber(chNum, chapterWidth) + f.Ext
 
@@ -313,12 +326,12 @@ func processChapterArchive(f model.ParsedFile, folderRoot string, chapterWidth, 
 	if f.VolumeNum != nil {
 		volPtr = int(*f.VolumeNum)
 	}
-	if err := writeComicInfoIfSupported(f.Path, md, numberStr, volPtr, opts); err != nil {
-		progress(ProgressEvent{Kind: EventWarning, File: f.Path, Message: err.Error()})
+	if err := writeComicInfoIfSupported(srcPath, md, numberStr, volPtr, opts); err != nil {
+		progress(ProgressEvent{Kind: EventWarning, File: srcPath, Message: err.Error()})
 	}
 
-	if err := moveFile(f.Path, destPath); err != nil {
-		return fmt.Errorf("move %q -> %q: %w", f.Path, destPath, err)
+	if err := moveFile(srcPath, destPath); err != nil {
+		return fmt.Errorf("move %q -> %q: %w", srcPath, destPath, err)
 	}
 	progress(ProgressEvent{Kind: EventFile, File: destPath, Message: fmt.Sprintf("organized chapter as %q", newBase)})
 	return nil
