@@ -29,7 +29,7 @@ func newTestHandler(t *testing.T) (*http.ServeMux, string) {
 
 	mgr := task.NewManager(st, providers.NewRegistry(nil), 1)
 	mux := http.NewServeMux()
-	New(mgr, root).Register(mux)
+	New(mgr, root, "test").Register(mux)
 	return mux, root
 }
 
@@ -215,6 +215,11 @@ func TestHealthAndConfig(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("health status = %d", rec.Code)
 	}
+	var health map[string]string
+	json.Unmarshal(rec.Body.Bytes(), &health)
+	if health["version"] != "test" {
+		t.Errorf("health version = %q, want %q", health["version"], "test")
+	}
 
 	rec = doJSON(t, mux, http.MethodGet, "/api/config", nil)
 	var cfg map[string]string
@@ -222,5 +227,8 @@ func TestHealthAndConfig(t *testing.T) {
 	absRoot, _ := filepath.Abs(root)
 	if cfg["libraryRoot"] != absRoot {
 		t.Errorf("libraryRoot = %q, want %q", cfg["libraryRoot"], absRoot)
+	}
+	if cfg["version"] != "test" {
+		t.Errorf("config version = %q, want %q", cfg["version"], "test")
 	}
 }

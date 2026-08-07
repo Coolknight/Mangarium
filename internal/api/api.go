@@ -22,18 +22,21 @@ import (
 type Handler struct {
 	tasks       *task.Manager
 	libraryRoot string
+	version     string
 }
 
 // New builds an API handler. libraryRoot is the only directory tree the
 // browse/organize endpoints are allowed to touch — normally the volume a
 // user mounts their manga library into inside the container (e.g.
-// /library), configured via the MANGARIUM_LIBRARY_ROOT env var.
-func New(tasks *task.Manager, libraryRoot string) *Handler {
+// /library), configured via the MANGARIUM_LIBRARY_ROOT env var. version is
+// surfaced via /api/health and /api/config so it's possible to confirm
+// exactly which build is running instead of inferring it from behavior.
+func New(tasks *task.Manager, libraryRoot, version string) *Handler {
 	root, err := filepath.Abs(libraryRoot)
 	if err != nil {
 		root = libraryRoot
 	}
-	return &Handler{tasks: tasks, libraryRoot: filepath.Clean(root)}
+	return &Handler{tasks: tasks, libraryRoot: filepath.Clean(root), version: version}
 }
 
 // Register mounts every API route on mux.
@@ -51,11 +54,11 @@ func (h *Handler) Register(mux *http.ServeMux) {
 }
 
 func (h *Handler) handleHealth(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "version": h.version})
 }
 
 func (h *Handler) handleGetConfig(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]string{"libraryRoot": h.libraryRoot})
+	writeJSON(w, http.StatusOK, map[string]string{"libraryRoot": h.libraryRoot, "version": h.version})
 }
 
 // resolvePath maps a client-supplied path (normally one Mangarium itself

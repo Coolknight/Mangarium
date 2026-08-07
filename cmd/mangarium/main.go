@@ -20,11 +20,19 @@ import (
 	"github.com/Coolknight/Mangarium/internal/task"
 )
 
+// version identifies the exact build running - the short git commit sha in
+// published images, set at build time via -ldflags "-X main.version=...".
+// Left at "dev" for local `go run`/`go build` so it's obvious those aren't
+// a tracked release. Exposed via GET /api/health and shown in the web UI
+// specifically so "did my fix actually get deployed" never has to be
+// answered by guessing from symptoms.
+var version = "dev"
+
 func main() {
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: logLevel()})))
 
 	cfg := loadConfig()
-	slog.Info("mangarium starting", "libraryRoot", cfg.libraryRoot, "dataDir", cfg.dataDir, "port", cfg.port, "workers", cfg.workers)
+	slog.Info("mangarium starting", "version", version, "libraryRoot", cfg.libraryRoot, "dataDir", cfg.dataDir, "port", cfg.port, "workers", cfg.workers)
 
 	if err := os.MkdirAll(cfg.dataDir, 0o755); err != nil {
 		slog.Error("create data dir", "dir", cfg.dataDir, "err", err)
@@ -47,7 +55,7 @@ func main() {
 	manager.Start()
 	defer manager.Stop()
 
-	handler, err := server.New(manager, cfg.libraryRoot)
+	handler, err := server.New(manager, cfg.libraryRoot, version)
 	if err != nil {
 		slog.Error("build server", "err", err)
 		os.Exit(1)

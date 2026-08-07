@@ -370,7 +370,7 @@ func processChapterArchive(f model.ParsedFile, folderRoot string, chapterWidth, 
 	if err := moveFile(srcPath, destPath); err != nil {
 		return fmt.Errorf("move %q -> %q: %w", srcPath, destPath, err)
 	}
-	progress(ProgressEvent{Kind: EventFile, File: destPath, Message: fmt.Sprintf("organized chapter as %q", newBase)})
+	progress(ProgressEvent{Kind: EventFile, File: destPath, Message: fmt.Sprintf("organized chapter %q as %q", srcPath, newBase)})
 	return nil
 }
 

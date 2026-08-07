@@ -19,8 +19,14 @@ COPY . .
 COPY --from=frontend /src/web/dist ./web/dist
 ARG TARGETOS=linux
 ARG TARGETARCH=amd64
+# Baked into the binary and exposed via GET /api/health + the web UI so
+# it's always possible to confirm exactly which commit a running
+# container is built from, instead of inferring it from behavior. Passed
+# in by CI as the commit sha (see .github/workflows/docker-publish.yml);
+# defaults to "dev" for a plain local `docker build`.
+ARG VERSION=dev
 RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
-    go build -trimpath -ldflags="-s -w" -o /out/mangarium ./cmd/mangarium
+    go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /out/mangarium ./cmd/mangarium
 
 # ---- Runtime stage ----------------------------------------------------
 FROM alpine:3.20
