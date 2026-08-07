@@ -82,20 +82,26 @@ func IsTrash(baseName string) bool {
 	return trashNames[strings.ToLower(baseName)]
 }
 
+// decimalSep matches either a "." or "," as the fractional separator in a
+// split-chapter number ("032.5" or, common in Spanish/European-language
+// releases, "032,5"). findNumber normalizes a "," match back to "." before
+// parsing, since strconv.ParseFloat only accepts the latter.
+const decimalSep = `[.,]`
+
 var (
 	// "Vol.01", "Volume 12", "v03" - NOT matching bare words like
 	// "Voltage" because the optional "ol"/"olume" must be followed
 	// immediately by digits (via the mandatory capture group).
-	volRe = regexp.MustCompile(`(?i)\bv(?:ol(?:ume)?)?\.?\s*(\d{1,4}(?:\.\d+)?)\b`)
+	volRe = regexp.MustCompile(`(?i)\bv(?:ol(?:ume)?)?\.?\s*(\d{1,4}(?:` + decimalSep + `\d+)?)\b`)
 
 	// "Ch.001", "Chapter 12", "c045", "c045.5"
-	chRe = regexp.MustCompile(`(?i)\bc(?:h(?:apter)?)?\.?\s*(\d{1,4}(?:\.\d+)?)\b`)
+	chRe = regexp.MustCompile(`(?i)\bc(?:h(?:apter)?)?\.?\s*(\d{1,4}(?:` + decimalSep + `\d+)?)\b`)
 
 	// Fallback bare-number pattern used only when no vol/ch keyword is
 	// found: "045.cbz", "Naruto - 045.5.cbz". Deliberately excludes
 	// tokens immediately preceded by a letter (e.g. "p012", "1920x1080")
 	// by requiring a non-word boundary on both sides.
-	bareNumRe = regexp.MustCompile(`(?:^|[\s\-_])(\d{1,4}(?:\.\d+)?)(?:[\s\-_.]|$)`)
+	bareNumRe = regexp.MustCompile(`(?:^|[\s\-_])(\d{1,4}(?:` + decimalSep + `\d+)?)(?:[\s\-_.]|$)`)
 
 	bracketedRe = regexp.MustCompile(`\[[^\]]*\]|\([^)]*\)`)
 )
@@ -161,22 +167,33 @@ func findNumber(re *regexp.Regexp, s string) (float64, bool) {
 		return 0, false
 	}
 	last := matches[len(matches)-1]
-	n, err := strconv.ParseFloat(last[1], 64)
+	n, err := strconv.ParseFloat(strings.Replace(last[1], ",", ".", 1), 64)
 	if err != nil {
 		return 0, false
 	}
 	return n, true
 }
 
-// IsVolumeFolderName reports whether a directory name already looks like a
-// volume folder Mangarium itself would create (e.g. "Volume 01"), so the
-// organizer can recognize and reuse existing ones instead of nesting.
+// volumeFolderNameRe matches an entire directory name that's just a volume
+// marker - "Volume 01", "Volume1", "Vol 01", "Vol.1", "Vol. 01", "V1", and
+// so on. Unlike volRe (which finds a volume marker inside a longer
+// filename), this is anchored start-to-end: the whole name has to be the
+// marker, since it's used to recognize a folder that exists purely to
+// group a volume's chapters, not to pull a volume number out of some other
+// kind of folder name.
+var volumeFolderNameRe = regexp.MustCompile(`(?i)^v(?:ol(?:ume)?)?\.?\s*0*(\d+(?:` + decimalSep + `\d+)?)$`)
+
+// IsVolumeFolderName reports whether a directory name is entirely a volume
+// marker - one Mangarium itself would create ("Volume 01"), or one from an
+// existing, already-organized library ("Vol.1", "Vol 01", "V1", ...) - so
+// chapters found inside it can be grouped into that volume even when their
+// own filenames carry no volume marker at all.
 func IsVolumeFolderName(name string) (float64, bool) {
-	m := regexp.MustCompile(`(?i)^volume\s*0*(\d+(?:\.\d+)?)$`).FindStringSubmatch(strings.TrimSpace(name))
+	m := volumeFolderNameRe.FindStringSubmatch(strings.TrimSpace(name))
 	if m == nil {
 		return 0, false
 	}
-	n, err := strconv.ParseFloat(m[1], 64)
+	n, err := strconv.ParseFloat(strings.Replace(m[1], ",", ".", 1), 64)
 	if err != nil {
 		return 0, false
 	}
