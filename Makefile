@@ -10,8 +10,10 @@ all: build
 frontend:
 	cd web && npm install && npm run build
 
+VERSION := $(shell git rev-parse --short HEAD 2>/dev/null || echo dev)
+
 backend:
-	go build -trimpath -o $(BINARY) ./cmd/mangarium
+	go build -trimpath -ldflags="-X main.version=$(VERSION)" -o $(BINARY) ./cmd/mangarium
 
 build: frontend backend
 
@@ -26,7 +28,7 @@ test:
 	cd web && npm run lint
 
 docker:
-	docker build -t $(IMAGE):latest .
+	docker build --build-arg VERSION=$(VERSION) -t $(IMAGE):latest .
 
 clean:
 	rm -rf bin web/dist

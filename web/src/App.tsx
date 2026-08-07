@@ -1,13 +1,23 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import './App.css'
 import { Library } from './components/Library'
 import { TaskList } from './components/TaskList'
+import { getConfig } from './api'
 
 type Tab = 'library' | 'tasks'
 
 export default function App() {
   const [tab, setTab] = useState<Tab>('library')
   const [toast, setToast] = useState<string | null>(null)
+  const [version, setVersion] = useState<string | null>(null)
+
+  // Surfaced so "did my fix actually get deployed" is a glance at the
+  // header instead of a guessing game from symptoms.
+  useEffect(() => {
+    getConfig()
+      .then((c) => setVersion(c.version))
+      .catch(() => {})
+  }, [])
 
   function handleOrganizeStarted(count: number) {
     setToast(`Queued ${count} folder${count === 1 ? '' : 's'} for organizing.`)
@@ -21,6 +31,11 @@ export default function App() {
         <div className="app-brand">
           <img src="/favicon.svg" alt="" width={26} height={26} />
           <span>Mangarium</span>
+          {version && (
+            <span className="version-badge" title="Build version - confirm this matches what you expect to be deployed">
+              {version}
+            </span>
+          )}
         </div>
         <nav className="app-nav">
           <button className={`nav-btn ${tab === 'library' ? 'active' : ''}`} onClick={() => setTab('library')}>

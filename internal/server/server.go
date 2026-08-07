@@ -17,11 +17,13 @@ import (
 
 // New builds the top-level HTTP handler: the REST API under /api/, and the
 // embedded frontend for everything else with an SPA fallback to
-// index.html so a hard refresh on a client-side route still works.
-func New(tasks *task.Manager, libraryRoot string) (http.Handler, error) {
+// index.html so a hard refresh on a client-side route still works. version
+// is surfaced via the API (see internal/api) so it's easy to confirm which
+// build is actually running.
+func New(tasks *task.Manager, libraryRoot, version string) (http.Handler, error) {
 	mux := http.NewServeMux()
 
-	api.New(tasks, libraryRoot).Register(mux)
+	api.New(tasks, libraryRoot, version).Register(mux)
 
 	dist, err := web.DistFS()
 	if err != nil {

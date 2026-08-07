@@ -33,7 +33,7 @@ export function browse(path: string): Promise<BrowseResponse> {
   return request(`/api/browse${qs}`)
 }
 
-export function getConfig(): Promise<{ libraryRoot: string }> {
+export function getConfig(): Promise<{ libraryRoot: string; version: string }> {
   return request('/api/config')
 }
 
