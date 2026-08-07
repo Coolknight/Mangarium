@@ -1,0 +1,206 @@
+package providers
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strings"
+
+	"github.com/Coolknight/Mangarium/internal/model"
+)
+
+// mangaDexBase is a var (not const) so tests can point it at a local
+// httptest server instead of the real API.
+var mangaDexBase = "https://api.mangadex.org"
+
+// mangaDexUserAgent identifies this app to MangaDex, which requires a real
+// (non-browser-spoofed) User-Agent on every request.
+const mangaDexUserAgent = "Mangarium/1.0 (+https://github.com/Coolknight/Mangarium)"
+
+// MangaDex queries the public MangaDex REST API (https://api.mangadex.org).
+// No API key is needed for read-only manga lookups.
+type MangaDex struct {
+	client  *http.Client
+	limiter *rateLimiter
+}
+
+// NewMangaDex builds a MangaDex provider, self-throttled to MangaDex's
+// documented ~5 req/sec ceiling.
+func NewMangaDex(client *http.Client) *MangaDex {
+	return &MangaDex{client: client, limiter: newRateLimiter(5 * 60)}
+}
+
+func (m *MangaDex) Name() model.ProviderName { return model.ProviderMangaDex }
+
+type mangaDexMangaResponse struct {
+	Data struct {
+		ID         string `json:"id"`
+		Attributes struct {
+			Title       map[string]string `json:"title"`
+			Description map[string]string `json:"description"`
+			Status      string            `json:"status"`
+			Year        *int              `json:"year"`
+			Tags        []struct {
+				Attributes struct {
+					Name  map[string]string `json:"name"`
+					Group string            `json:"group"`
+				} `json:"attributes"`
+			} `json:"tags"`
+		} `json:"attributes"`
+		Relationships []struct {
+			Type       string `json:"type"`
+			Attributes struct {
+				FileName string `json:"fileName"`
+			} `json:"attributes"`
+		} `json:"relationships"`
+	} `json:"data"`
+}
+
+// mangaDexAggregateResponse mirrors GET /manga/{id}/aggregate. MangaDex
+// doesn't expose a simple "total chapters/volumes" number on the manga
+// entity itself, so we derive it from this structure: count of volume keys
+// (excluding "none", the bucket for chapters not assigned to a volume) and
+// the sum of every volume's chapter-key count.
+type mangaDexAggregateResponse struct {
+	Volumes map[string]struct {
+		Chapters map[string]json.RawMessage `json:"chapters"`
+	} `json:"volumes"`
+}
+
+func (m *MangaDex) FetchSeries(ctx context.Context, id string) (*model.SeriesMetadata, error) {
+	id = strings.TrimSpace(id)
+	if !looksLikeUUID(id) {
+		return nil, fmt.Errorf("mangadex: invalid id %q, expected a UUID", id)
+	}
+
+	manga, err := m.fetchManga(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	// Aggregate is best-effort: don't fail the whole lookup just because
+	// chapter/volume counts couldn't be derived from it.
+	totalCh, totalVol, aggErr := m.fetchAggregate(ctx, id)
+	if aggErr != nil {
+		totalCh, totalVol = 0, 0
+	}
+
+	title := manga.Data.Attributes.Title["en"]
+	if title == "" {
+		for _, v := range manga.Data.Attributes.Title {
+			title = v
+			break
+		}
+	}
+
+	var cover string
+	for _, rel := range manga.Data.Relationships {
+		if rel.Type == "cover_art" && rel.Attributes.FileName != "" {
+			cover = fmt.Sprintf("https://uploads.mangadex.org/covers/%s/%s", id, rel.Attributes.FileName)
+			break
+		}
+	}
+
+	var genres []string
+	for _, t := range manga.Data.Attributes.Tags {
+		if t.Attributes.Group == "genre" {
+			if name := t.Attributes.Name["en"]; name != "" {
+				genres = append(genres, name)
+			}
+		}
+	}
+
+	var year int
+	if manga.Data.Attributes.Year != nil {
+		year = *manga.Data.Attributes.Year
+	}
+
+	return &model.SeriesMetadata{
+		Ref:           model.SeriesRef{Provider: model.ProviderMangaDex, ID: id},
+		Title:         title,
+		TotalChapters: totalCh,
+		TotalVolumes:  totalVol,
+		Status:        mapMangaDexStatus(manga.Data.Attributes.Status),
+		CoverImageURL: cover,
+		SiteURL:       "https://mangadex.org/title/" + id,
+		Genres:        genres,
+		Summary:       manga.Data.Attributes.Description["en"],
+		Year:          year,
+	}, nil
+}
+
+func (m *MangaDex) fetchManga(ctx context.Context, id string) (*mangaDexMangaResponse, error) {
+	if err := m.limiter.Wait(ctx); err != nil {
+		return nil, err
+	}
+	u := fmt.Sprintf("%s/manga/%s?includes[]=cover_art", mangaDexBase, url.PathEscape(id))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, fmt.Errorf("mangadex: build request: %w", err)
+	}
+	req.Header.Set("User-Agent", mangaDexUserAgent)
+
+	resp, err := m.client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("mangadex: request failed: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("mangadex: GET /manga/%s: status %d", id, resp.StatusCode)
+	}
+
+	var parsed mangaDexMangaResponse
+	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
+		return nil, fmt.Errorf("mangadex: decode response: %w", err)
+	}
+	return &parsed, nil
+}
+
+func (m *MangaDex) fetchAggregate(ctx context.Context, id string) (chapters, volumes int, err error) {
+	if err := m.limiter.Wait(ctx); err != nil {
+		return 0, 0, err
+	}
+	u := fmt.Sprintf("%s/manga/%s/aggregate", mangaDexBase, url.PathEscape(id))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return 0, 0, fmt.Errorf("mangadex: build aggregate request: %w", err)
+	}
+	req.Header.Set("User-Agent", mangaDexUserAgent)
+
+	resp, err := m.client.Do(req)
+	if err != nil {
+		return 0, 0, fmt.Errorf("mangadex: aggregate request failed: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return 0, 0, fmt.Errorf("mangadex: GET /manga/%s/aggregate: status %d", id, resp.StatusCode)
+	}
+
+	var parsed mangaDexAggregateResponse
+	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
+		return 0, 0, fmt.Errorf("mangadex: decode aggregate: %w", err)
+	}
+	for volKey, v := range parsed.Volumes {
+		if volKey != "none" {
+			volumes++
+		}
+		chapters += len(v.Chapters)
+	}
+	return chapters, volumes, nil
+}
+
+func mapMangaDexStatus(s string) model.SeriesStatus {
+	switch strings.ToLower(s) {
+	case "completed":
+		return model.StatusCompleted
+	case "ongoing":
+		return model.StatusOngoing
+	case "hiatus":
+		return model.StatusHiatus
+	case "cancelled":
+		return model.StatusCancelled
+	default:
+		return model.StatusUnknown
+	}
+}

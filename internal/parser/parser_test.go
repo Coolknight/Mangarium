@@ -1,0 +1,106 @@
+package parser
+
+import (
+	"testing"
+
+	"github.com/Coolknight/Mangarium/internal/model"
+)
+
+func TestParseFolderTag(t *testing.T) {
+	cases := []struct {
+		name      string
+		wantRef   *model.SeriesRef
+		wantClean string
+	}{
+		{"Dragon Ball {AniList-223}", &model.SeriesRef{Provider: model.ProviderAniList, ID: "223"}, "Dragon Ball"},
+		{"One Piece {mangadex-a1c93729-fc5e-4e70-89a0-fbe1a0e3e2f2}", &model.SeriesRef{Provider: model.ProviderMangaDex, ID: "a1c93729-fc5e-4e70-89a0-fbe1a0e3e2f2"}, "One Piece"},
+		{"Berserk {MangaUpdates-3}", &model.SeriesRef{Provider: model.ProviderMangaUpdates, ID: "3"}, "Berserk"},
+		{"Naruto", nil, "Naruto"},
+	}
+	for _, c := range cases {
+		ref, clean := ParseFolderTag(c.name)
+		if c.wantRef == nil {
+			if ref != nil {
+				t.Errorf("ParseFolderTag(%q) ref = %+v, want nil", c.name, ref)
+			}
+		} else {
+			if ref == nil || *ref != *c.wantRef {
+				t.Errorf("ParseFolderTag(%q) ref = %+v, want %+v", c.name, ref, c.wantRef)
+			}
+		}
+		if clean != c.wantClean {
+			t.Errorf("ParseFolderTag(%q) clean = %q, want %q", c.name, clean, c.wantClean)
+		}
+	}
+}
+
+func TestParseFile(t *testing.T) {
+	f := func(n float64) *float64 { return &n }
+
+	cases := []struct {
+		name       string
+		wantKind   model.FileKind
+		wantVolume *float64
+		wantCh     *float64
+	}{
+		{"Dragon Ball - c001 (v01) - p000 [Group].cbz", model.FileKindChapterArchive, f(1), f(1)},
+		{"One Piece c1032.cbz", model.FileKindChapterArchive, nil, f(1032)},
+		{"Chapter 45.cbz", model.FileKindChapterArchive, nil, f(45)},
+		{"045.cbz", model.FileKindChapterArchive, nil, f(45)},
+		{"Naruto - 045.5.cbz", model.FileKindChapterArchive, nil, f(45.5)},
+		{"Dragon Ball Vol.01.cbz", model.FileKindVolumeArchive, f(1), nil},
+		{"Dragon Ball - Volume 01.cbz", model.FileKindVolumeArchive, f(1), nil},
+		{"Dragon Ball v01.cbz", model.FileKindVolumeArchive, f(1), nil},
+		{"Ch.32.5.cbz", model.FileKindChapterArchive, nil, f(32.5)},
+		{"Vol.12 Ch.0001.cbz", model.FileKindChapterArchive, f(12), f(1)},
+		{"Thumbs.db", model.FileKindTrash, nil, nil},
+		{".DS_Store", model.FileKindTrash, nil, nil},
+		{"series.nfo", model.FileKindOther, nil, nil},
+	}
+
+	for _, c := range cases {
+		pf := ParseFile("/lib/Series/"+c.name, "")
+		if pf.Kind != c.wantKind {
+			t.Errorf("ParseFile(%q).Kind = %v, want %v", c.name, pf.Kind, c.wantKind)
+		}
+		if !floatPtrEq(pf.VolumeNum, c.wantVolume) {
+			t.Errorf("ParseFile(%q).VolumeNum = %v, want %v", c.name, deref(pf.VolumeNum), deref(c.wantVolume))
+		}
+		if !floatPtrEq(pf.ChapterNum, c.wantCh) {
+			t.Errorf("ParseFile(%q).ChapterNum = %v, want %v", c.name, deref(pf.ChapterNum), deref(c.wantCh))
+		}
+	}
+}
+
+func floatPtrEq(a, b *float64) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+func deref(f *float64) any {
+	if f == nil {
+		return nil
+	}
+	return *f
+}
+
+func TestIsVolumeFolderName(t *testing.T) {
+	cases := []struct {
+		name string
+		want float64
+		ok   bool
+	}{
+		{"Volume 01", 1, true},
+		{"volume 12", 12, true},
+		{"Volume 032.5", 32.5, true},
+		{"Chapter 01", 0, false},
+	}
+	for _, c := range cases {
+		got, ok := IsVolumeFolderName(c.name)
+		if ok != c.ok || (ok && got != c.want) {
+			t.Errorf("IsVolumeFolderName(%q) = (%v, %v), want (%v, %v)", c.name, got, ok, c.want, c.ok)
+		}
+	}
+}

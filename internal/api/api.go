@@ -1,0 +1,190 @@
+// Package api exposes Mangarium's HTTP API: browsing the library
+// filesystem, queuing organize tasks, and polling/cancelling them. It's
+// mounted alongside the embedded frontend by internal/server.
+package api
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"path/filepath"
+	"strings"
+
+	"github.com/Coolknight/Mangarium/internal/scanner"
+	"github.com/Coolknight/Mangarium/internal/task"
+)
+
+// Handler serves Mangarium's REST API under /api/.
+type Handler struct {
+	tasks       *task.Manager
+	libraryRoot string
+}
+
+// New builds an API handler. libraryRoot is the only directory tree the
+// browse/organize endpoints are allowed to touch — normally the volume a
+// user mounts their manga library into inside the container (e.g.
+// /library), configured via the MANGARIUM_LIBRARY_ROOT env var.
+func New(tasks *task.Manager, libraryRoot string) *Handler {
+	root, err := filepath.Abs(libraryRoot)
+	if err != nil {
+		root = libraryRoot
+	}
+	return &Handler{tasks: tasks, libraryRoot: filepath.Clean(root)}
+}
+
+// Register mounts every API route on mux.
+func (h *Handler) Register(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/health", h.handleHealth)
+	mux.HandleFunc("GET /api/config", h.handleGetConfig)
+	mux.HandleFunc("GET /api/browse", h.handleBrowse)
+
+	mux.HandleFunc("POST /api/tasks", h.handleCreateTasks)
+	mux.HandleFunc("GET /api/tasks", h.handleListTasks)
+	mux.HandleFunc("GET /api/tasks/{id}", h.handleGetTask)
+	mux.HandleFunc("GET /api/tasks/{id}/logs", h.handleGetTaskLogs)
+	mux.HandleFunc("POST /api/tasks/{id}/cancel", h.handleCancelTask)
+}
+
+func (h *Handler) handleHealth(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func (h *Handler) handleGetConfig(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]string{"libraryRoot": h.libraryRoot})
+}
+
+// resolvePath maps a client-supplied path (normally one Mangarium itself
+// returned from a previous /api/browse call) to an absolute path, and
+// rejects anything that would escape libraryRoot — the library root is a
+// Docker volume mount, but this guards against a path-traversal payload
+// ("../../etc") reaching the host filesystem regardless.
+func (h *Handler) resolvePath(userPath string) (string, error) {
+	if userPath == "" {
+		return h.libraryRoot, nil
+	}
+	clean := filepath.Clean(userPath)
+	if !filepath.IsAbs(clean) {
+		clean = filepath.Join(h.libraryRoot, clean)
+	}
+	rel, err := filepath.Rel(h.libraryRoot, clean)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("path %q is outside the library root %q", userPath, h.libraryRoot)
+	}
+	return clean, nil
+}
+
+func (h *Handler) handleBrowse(w http.ResponseWriter, r *http.Request) {
+	target, err := h.resolvePath(r.URL.Query().Get("path"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	entries, err := scanner.ListDir(target)
+	if err != nil {
+		writeError(w, http.StatusNotFound, err)
+		return
+	}
+
+	var parent string
+	if target != h.libraryRoot {
+		parent = filepath.Dir(target)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"path":    target,
+		"parent":  parent,
+		"root":    h.libraryRoot,
+		"entries": entries,
+	})
+}
+
+type createTasksRequest struct {
+	FolderPaths []string `json:"folderPaths"`
+}
+
+func (h *Handler) handleCreateTasks(w http.ResponseWriter, r *http.Request) {
+	var req createTasksRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Errorf("invalid request body: %w", err))
+		return
+	}
+	if len(req.FolderPaths) == 0 {
+		writeError(w, http.StatusBadRequest, errors.New("folderPaths must not be empty"))
+		return
+	}
+
+	type failure struct {
+		Path  string `json:"path"`
+		Error string `json:"error"`
+	}
+	// Non-nil even when empty: encoding/json marshals a nil slice as
+	// `null`, and the frontend does tasks.length / failures.length right
+	// after this call - a `null` field would throw instead of reading 0.
+	created := []any{}
+	failures := []failure{}
+
+	for _, p := range req.FolderPaths {
+		resolved, err := h.resolvePath(p)
+		if err != nil {
+			failures = append(failures, failure{Path: p, Error: err.Error()})
+			continue
+		}
+		t, err := h.tasks.Enqueue(resolved)
+		if err != nil {
+			failures = append(failures, failure{Path: p, Error: err.Error()})
+			continue
+		}
+		created = append(created, t)
+	}
+
+	status := http.StatusCreated
+	if len(created) == 0 {
+		status = http.StatusBadRequest
+	}
+	writeJSON(w, status, map[string]any{"tasks": created, "failures": failures})
+}
+
+func (h *Handler) handleListTasks(w http.ResponseWriter, r *http.Request) {
+	tasks, err := h.tasks.List()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"tasks": tasks})
+}
+
+func (h *Handler) handleGetTask(w http.ResponseWriter, r *http.Request) {
+	t, err := h.tasks.Get(r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	if t == nil {
+		writeError(w, http.StatusNotFound, fmt.Errorf("task %q not found", r.PathValue("id")))
+		return
+	}
+	writeJSON(w, http.StatusOK, t)
+}
+
+func (h *Handler) handleGetTaskLogs(w http.ResponseWriter, r *http.Request) {
+	logs, err := h.tasks.Logs(r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"logs": logs})
+}
+
+func (h *Handler) handleCancelTask(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if err := h.tasks.Cancel(id); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	t, err := h.tasks.Get(id)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, t)
+}

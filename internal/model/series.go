@@ -1,0 +1,123 @@
+// Package model holds the plain data types shared across Mangarium's
+// packages (scanner, parser, providers, organizer, task, api). Keeping them
+// in one leaf package avoids import cycles between the packages that
+// produce and consume them.
+package model
+
+// ProviderName identifies which external metadata source a series is
+// linked to.
+type ProviderName string
+
+const (
+	ProviderAniList      ProviderName = "AniList"
+	ProviderMangaDex     ProviderName = "MangaDex"
+	ProviderMangaUpdates ProviderName = "MangaUpdates"
+)
+
+// AllProviders lists every supported provider, in lookup priority order.
+var AllProviders = []ProviderName{ProviderAniList, ProviderMangaDex, ProviderMangaUpdates}
+
+// SeriesRef is the "{Provider-ID}" tag parsed out of a folder name, e.g.
+// "Dragon Ball {AniList-223}" -> {Provider: AniList, ID: "223"}.
+//
+// IDs are kept as opaque strings because the providers use different ID
+// spaces: AniList and MangaUpdates use small integers, MangaDex uses a UUID.
+type SeriesRef struct {
+	Provider ProviderName `json:"provider"`
+	ID       string       `json:"id"`
+}
+
+// SeriesStatus is a normalized publication status across providers.
+type SeriesStatus string
+
+const (
+	StatusUnknown   SeriesStatus = "unknown"
+	StatusOngoing   SeriesStatus = "ongoing"
+	StatusCompleted SeriesStatus = "completed"
+	StatusHiatus    SeriesStatus = "hiatus"
+	StatusCancelled SeriesStatus = "cancelled"
+)
+
+// SeriesMetadata is the normalized result of querying a provider for a
+// series. Numeric counts are 0 when the provider doesn't know/report them.
+type SeriesMetadata struct {
+	Ref             SeriesRef    `json:"ref"`
+	Title           string       `json:"title"`
+	AlternateTitles []string     `json:"alternateTitles,omitempty"`
+	TotalChapters   int          `json:"totalChapters"`
+	TotalVolumes    int          `json:"totalVolumes"`
+	Status          SeriesStatus `json:"status"`
+	CoverImageURL   string       `json:"coverImageUrl,omitempty"`
+	SiteURL         string       `json:"siteUrl,omitempty"`
+	Genres          []string     `json:"genres,omitempty"`
+	Summary         string       `json:"summary,omitempty"`
+	Writer          string       `json:"writer,omitempty"`
+	Publisher       string       `json:"publisher,omitempty"`
+	Year            int          `json:"year,omitempty"`
+}
+
+// FileKind classifies a file found inside a series folder.
+type FileKind int
+
+const (
+	FileKindUnknown FileKind = iota
+	// FileKindChapterArchive is a single-chapter archive (.cbz/.zip/.cbr/.rar).
+	FileKindChapterArchive
+	// FileKindVolumeArchive is an archive that already bundles a whole volume.
+	FileKindVolumeArchive
+	// FileKindTrash is a junk file we should delete (Thumbs.db, .DS_Store, ...).
+	FileKindTrash
+	// FileKindOther is anything we found but don't act on (nfo, txt, images...).
+	FileKindOther
+)
+
+func (k FileKind) String() string {
+	switch k {
+	case FileKindChapterArchive:
+		return "chapter"
+	case FileKindVolumeArchive:
+		return "volume"
+	case FileKindTrash:
+		return "trash"
+	case FileKindOther:
+		return "other"
+	default:
+		return "unknown"
+	}
+}
+
+// ParsedFile is a file inside a series folder after parser.go has extracted
+// whatever chapter/volume numbering it could find from its name.
+type ParsedFile struct {
+	// Path is the file's current absolute path on disk.
+	Path string
+	// RelDir is the path of the directory containing Path, relative to the
+	// series folder root ("" if directly inside the series folder).
+	RelDir string
+	Kind   FileKind
+
+	// VolumeNum is set when the filename indicates a volume grouping
+	// (e.g. "Vol.01 Ch.004" or a folder already named "Volume 01").
+	VolumeNum *float64
+	// ChapterNum is set when the filename indicates a single chapter number.
+	// Nil for FileKindVolumeArchive entries that represent a whole volume.
+	ChapterNum *float64
+
+	// Ext is the lowercase file extension including the leading dot.
+	Ext string
+}
+
+// SeriesFolder is a directory the scanner identified as (potentially)
+// containing a single series, along with every file found inside it.
+type SeriesFolder struct {
+	// Path is the absolute path to the series folder.
+	Path string
+	// Name is the folder's base name, unmodified.
+	Name string
+	// Ref is non-nil when a "{Provider-ID}" tag was found in Name.
+	Ref *SeriesRef
+	// CleanTitle is Name with the provider tag (and surrounding
+	// whitespace/brackets) stripped out.
+	CleanTitle string
+	Files      []ParsedFile
+}

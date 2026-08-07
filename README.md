@@ -1,2 +1,185 @@
 # Mangarium
-A tool for organizing manga/comic libraries
+
+Mangarium organizes messy manga/comic libraries into a clean, consistent structure: zero-padded
+chapter/volume names, `ComicInfo.xml` metadata written straight into your `.cbz` files, downloaded
+poster art, and junk files cleaned up — all identified automatically via AniList, MangaDex, or
+MangaUpdates. It runs as a single Docker container with a web UI, so you point it at your library
+volume and drive everything from the browser.
+
+## What it does
+
+Given a folder like this, full of chapters named however the release group felt like naming them:
+
+```
+Dragon Ball {AniList-223}/
+├── Dragon Ball - c001 (v01) - p000 [SomeGroup].cbz
+├── Dragon Ball - c002 (v01).cbz
+├── Dragon Ball c045.cbz
+└── Dragon Ball Vol.05.cbz          # already a whole-volume archive
+```
+
+Mangarium turns it into this:
+
+```
+Dragon Ball {AniList-223}/
+├── poster.jpg
+├── Chapter 045.cbz
+├── Volume 01/
+│   ├── Chapter 001.cbz
+│   └── Chapter 002.cbz
+└── Volume 05.cbz
+```
+
+Along the way it:
+
+- **Identifies the series** from a `{Provider-ID}` tag in the folder name — see below.
+- **Renames chapters/volumes** with zero-padding sized to the series' actual length (`Chapter
+  001` … `Chapter 519`, plus split-chapter suffixes like `Chapter 032.5`).
+- **Groups chapters into volume folders**, or writes metadata directly into a `.cbz` that already
+  is a whole volume, without wrapping it in a redundant folder.
+- **Writes `ComicInfo.xml` into every `.cbz`**, merging any metadata already in the file with
+  freshly-fetched provider data (provider data wins on conflicts, nothing else is discarded).
+- **Downloads the poster** into the series folder.
+- **Deletes junk** — `Thumbs.db`, `.DS_Store`, `__MACOSX/`, `desktop.ini`, etc. — wherever it finds
+  it, including inside archives.
+
+## Tagging a series
+
+Add `{Provider-ID}` to the end of a folder's name to tell Mangarium which series it is:
+
+| Provider | Tag format | ID looks like | Example |
+|---|---|---|---|
+| [AniList](https://anilist.co) | `{AniList-<id>}` | small integer | `Dragon Ball {AniList-30042}` |
+| [MangaDex](https://mangadex.org) | `{MangaDex-<uuid>}` | UUID | `One Piece {MangaDex-a1c7c817-4e59-43b7-9365-09675a149a6f}` |
+| [MangaUpdates](https://www.mangaupdates.com) | `{MangaUpdates-<id>}` | large integer (or the base36 slug from its URL) | `Naruto {MangaUpdates-17360452316}` |
+
+Find the ID in the series' URL on that site (for MangaDex, the UUID right after `/title/`; for
+AniList, the number right after `/manga/`). No tag? Mangarium still renames/groups files by
+filename alone, it just can't fetch metadata or a poster.
+
+## Running it
+
+Docker images are published to
+[`coolknight/mangarium`](https://hub.docker.com/r/coolknight/mangarium) for `linux/amd64` and
+`linux/arm64`.
+
+```bash
+docker run -d \
+  --name mangarium \
+  -p 8080:8080 \
+  -v /path/to/your/manga:/library \
+  -v ./mangarium-data:/data \
+  coolknight/mangarium:latest
+```
+
+Then open `http://localhost:8080`. Or with Compose:
+
+```yaml
+services:
+  mangarium:
+    image: coolknight/mangarium:latest
+    container_name: mangarium
+    ports:
+      - "8080:8080"
+    volumes:
+      - /path/to/your/manga:/library
+      - ./mangarium-data:/data
+    restart: unless-stopped
+```
+
+`/library` is the root Mangarium is allowed to browse and organize — mount your library there
+read-write. `/data` holds its SQLite database (task history/queue, cached provider lookups); mount
+it on a persistent volume so the task queue survives a restart.
+
+### Configuration
+
+All configuration is via environment variables:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MANGARIUM_LIBRARY_ROOT` | `/library` | Root directory the UI can browse/organize |
+| `MANGARIUM_DATA_DIR` | `/data` | Where the SQLite database lives |
+| `MANGARIUM_PORT` | `8080` | HTTP port |
+| `MANGARIUM_WORKERS` | `2` | Number of folders organized concurrently |
+| `MANGARIUM_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, or `error` |
+
+### Using the web UI
+
+1. **Library** tab — browse into your library (double-click or click a folder name to open it,
+   breadcrumbs to go back), check the boxes next to whichever series folders you want organized
+   (across as many subfolders as you like — selection persists while you navigate), then hit
+   **Organize**.
+2. **Tasks** tab — every queued/running/finished job, live progress, and an expandable log per
+   task. **Cancel** stops a task: if it hasn't started yet, it's cancelled immediately; if it's
+   mid-run, Mangarium always finishes the chapter/volume it's currently rewriting before stopping
+   — it never leaves a half-unzipped archive — but chapters it hasn't reached yet stay as they
+   were. The UI warns you about this before you confirm. You can safely re-run organize on the
+   same folder later; already-correct files are a no-op.
+
+## Building it yourself
+
+Requires Go 1.25+ and Node 22+.
+
+```bash
+make build   # builds web/ with npm, then embeds it and builds the Go binary at bin/mangarium
+make run     # build + run against ./testdata (set MANGARIUM_LIBRARY_ROOT to point elsewhere)
+make test    # go vet + go test + frontend lint
+make docker  # docker build -t coolknight/mangarium:latest .
+```
+
+The Go binary embeds the built frontend via `go:embed` (see `web/embed.go`), so `web/dist` must
+exist before `go build` — that's what `make frontend` (a dependency of `make build`) does. Running
+`go build ./...` directly without ever having built the frontend will fail with a missing-file
+embed error; run `cd web && npm install && npm run build` first if you're not using `make`.
+
+For frontend-only development with hot reload against an already-running backend:
+
+```bash
+go run ./cmd/mangarium &         # backend on :8080
+cd web && npm install && npm run dev   # UI on :5173, proxies /api to :8080
+```
+
+### CI/CD
+
+- `.github/workflows/ci.yml` runs on every push/PR: Go vet+test, frontend lint+build, and a
+  Docker build (no push) — sanity-checks a PR before merge.
+- `.github/workflows/docker-publish.yml` builds the multi-arch image and pushes it to Docker Hub
+  on every push to `main` (tagged `latest` + short commit sha) and on version tags like `v1.2.3`
+  (tagged `1.2.3`, `1.2`, and `1`). It needs two repository secrets under **Settings → Secrets and
+  variables → Actions**:
+  - `DOCKERHUB_USERNAME` — your Docker Hub username
+  - `DOCKERHUB_TOKEN` — a Docker Hub access token (**Account Settings → Security → New Access
+    Token**), not your account password
+
+## Project structure
+
+```
+cmd/mangarium/        entrypoint: config from env, wires everything together, graceful shutdown
+internal/
+  model/               shared types (SeriesRef, SeriesMetadata, Task, ParsedFile, ...)
+  parser/              folder-tag and filename parsing, trash-file detection
+  scanner/              walks the library / a series folder into model types
+  providers/            AniList, MangaDex, MangaUpdates clients behind one Provider interface
+  comicinfo/            reads/writes/merges ComicInfo.xml inside a .cbz (rebuild-and-replace)
+  organizer/            the actual filesystem work: rename, group into volumes, inject
+                         ComicInfo, download poster, delete junk; cancellable between files
+  store/                SQLite persistence for tasks, logs, and a provider-lookup cache
+  task/                 background worker pool on top of store + organizer, with cancellation
+  api/                  REST API (browse/tasks/cancel) consumed by the frontend
+  server/               wires the API and the embedded frontend into one http.Handler
+web/                   React + Vite + TypeScript frontend (dark theme); embed.go embeds web/dist
+```
+
+## Known limitations
+
+- **`.cbr`/`.rar` archives** are renamed and moved into place like any other chapter, but
+  Mangarium doesn't inject `ComicInfo.xml` into them — there's no actively maintained free RAR
+  encoder to safely rewrite them with. Convert them to `.cbz` with an external tool first if you
+  want metadata written in.
+- Chapter/volume totals come from the provider when available; AniList in particular only reports
+  them once a series is marked `FINISHED`, so ongoing series fall back to the highest
+  chapter/volume number Mangarium actually finds on disk for zero-padding width.
+
+## License
+
+See [LICENSE](LICENSE).

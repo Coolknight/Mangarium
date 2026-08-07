@@ -1,0 +1,161 @@
+package api
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/Coolknight/Mangarium/internal/model"
+	"github.com/Coolknight/Mangarium/internal/providers"
+	"github.com/Coolknight/Mangarium/internal/store"
+	"github.com/Coolknight/Mangarium/internal/task"
+)
+
+func newTestHandler(t *testing.T) (*http.ServeMux, string) {
+	t.Helper()
+	root := t.TempDir()
+	os.MkdirAll(filepath.Join(root, "Dragon Ball {AniList-223}"), 0o755)
+	os.MkdirAll(filepath.Join(root, "Naruto"), 0o755)
+
+	st, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+
+	mgr := task.NewManager(st, providers.NewRegistry(nil), 1)
+	mux := http.NewServeMux()
+	New(mgr, root).Register(mux)
+	return mux, root
+}
+
+func doJSON(t *testing.T, mux *http.ServeMux, method, path string, body any) *httptest.ResponseRecorder {
+	t.Helper()
+	var reader *bytes.Reader
+	if body != nil {
+		data, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reader = bytes.NewReader(data)
+	} else {
+		reader = bytes.NewReader(nil)
+	}
+	req := httptest.NewRequest(method, path, reader)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestHandleBrowseListsRoot(t *testing.T) {
+	mux, _ := newTestHandler(t)
+	rec := doJSON(t, mux, http.MethodGet, "/api/browse", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		Entries []struct {
+			Name     string `json:"name"`
+			IsTagged bool   `json:"isTagged"`
+		} `json:"entries"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Entries) != 2 {
+		t.Fatalf("got %d entries, want 2", len(resp.Entries))
+	}
+	foundTagged := false
+	for _, e := range resp.Entries {
+		if e.Name == "Dragon Ball {AniList-223}" && e.IsTagged {
+			foundTagged = true
+		}
+	}
+	if !foundTagged {
+		t.Error("expected the AniList-tagged folder to be marked isTagged")
+	}
+}
+
+func TestHandleBrowseRejectsPathTraversal(t *testing.T) {
+	mux, _ := newTestHandler(t)
+	rec := doJSON(t, mux, http.MethodGet, "/api/browse?path=../../../../etc", nil)
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("status = %d, want 400 for a path-traversal attempt; body = %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestCreateListGetCancelTaskFlow(t *testing.T) {
+	mux, root := newTestHandler(t)
+	seriesPath := filepath.Join(root, "Naruto")
+
+	rec := doJSON(t, mux, http.MethodPost, "/api/tasks", createTasksRequest{FolderPaths: []string{seriesPath}})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var createResp struct {
+		Tasks []model.Task `json:"tasks"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &createResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(createResp.Tasks) != 1 {
+		t.Fatalf("got %d tasks, want 1", len(createResp.Tasks))
+	}
+	id := createResp.Tasks[0].ID
+
+	rec = doJSON(t, mux, http.MethodGet, "/api/tasks", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list status = %d", rec.Code)
+	}
+
+	rec = doJSON(t, mux, http.MethodGet, "/api/tasks/"+id, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("get status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+
+	rec = doJSON(t, mux, http.MethodGet, "/api/tasks/does-not-exist", nil)
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("get missing task status = %d, want 404", rec.Code)
+	}
+
+	rec = doJSON(t, mux, http.MethodPost, "/api/tasks/"+id+"/cancel", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("cancel status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var cancelled model.Task
+	if err := json.Unmarshal(rec.Body.Bytes(), &cancelled); err != nil {
+		t.Fatal(err)
+	}
+	if cancelled.Status != model.TaskCancelled {
+		t.Errorf("status after cancel = %q, want cancelled (task was still pending)", cancelled.Status)
+	}
+}
+
+func TestCreateTasksRejectsPathOutsideRoot(t *testing.T) {
+	mux, _ := newTestHandler(t)
+	rec := doJSON(t, mux, http.MethodPost, "/api/tasks", createTasksRequest{FolderPaths: []string{"/etc/passwd"}})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestHealthAndConfig(t *testing.T) {
+	mux, root := newTestHandler(t)
+
+	rec := doJSON(t, mux, http.MethodGet, "/api/health", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("health status = %d", rec.Code)
+	}
+
+	rec = doJSON(t, mux, http.MethodGet, "/api/config", nil)
+	var cfg map[string]string
+	json.Unmarshal(rec.Body.Bytes(), &cfg)
+	absRoot, _ := filepath.Abs(root)
+	if cfg["libraryRoot"] != absRoot {
+		t.Errorf("libraryRoot = %q, want %q", cfg["libraryRoot"], absRoot)
+	}
+}

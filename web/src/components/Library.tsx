@@ -1,0 +1,170 @@
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import type { DirEntry } from '../types'
+import { ApiError, browse, createTasks } from '../api'
+
+interface Props {
+  onOrganizeStarted: (count: number) => void
+}
+
+export function Library({ onOrganizeStarted }: Props) {
+  const [root, setRoot] = useState<string | null>(null)
+  const [path, setPath] = useState<string>('')
+  const [parent, setParent] = useState<string>('')
+  const [entries, setEntries] = useState<DirEntry[]>([])
+  const [selected, setSelected] = useState<Set<string>>(new Set())
+  const [filterText, setFilterText] = useState('')
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
+  const [submitting, setSubmitting] = useState(false)
+
+  const load = useCallback((target: string) => {
+    setLoading(true)
+    setError(null)
+    browse(target)
+      .then((resp) => {
+        setRoot(resp.root)
+        setPath(resp.path)
+        setParent(resp.parent)
+        setEntries(resp.entries)
+      })
+      .catch((e) => setError(e instanceof ApiError ? e.message : String(e)))
+      .finally(() => setLoading(false))
+  }, [])
+
+  useEffect(() => {
+    load('')
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  const filtered = useMemo(() => {
+    const q = filterText.trim().toLowerCase()
+    if (!q) return entries
+    return entries.filter((e) => e.name.toLowerCase().includes(q))
+  }, [entries, filterText])
+
+  const breadcrumbs = useMemo(() => {
+    if (!root || !path) return []
+    const rel = path.startsWith(root) ? path.slice(root.length) : path
+    const parts = rel.split('/').filter(Boolean)
+    const crumbs: { label: string; path: string }[] = [{ label: rootLabel(root), path: root }]
+    let acc = root
+    for (const part of parts) {
+      acc = acc.endsWith('/') ? acc + part : acc + '/' + part
+      crumbs.push({ label: part, path: acc })
+    }
+    return crumbs
+  }, [root, path])
+
+  function toggle(p: string) {
+    setSelected((prev) => {
+      const next = new Set(prev)
+      if (next.has(p)) next.delete(p)
+      else next.add(p)
+      return next
+    })
+  }
+
+  const allVisibleSelected = filtered.length > 0 && filtered.every((e) => selected.has(e.path))
+
+  function toggleAllVisible() {
+    setSelected((prev) => {
+      const next = new Set(prev)
+      if (allVisibleSelected) {
+        filtered.forEach((e) => next.delete(e.path))
+      } else {
+        filtered.forEach((e) => next.add(e.path))
+      }
+      return next
+    })
+  }
+
+  async function handleOrganize() {
+    if (selected.size === 0) return
+    setSubmitting(true)
+    try {
+      const { tasks, failures } = await createTasks([...selected])
+      setSelected(new Set())
+      if (failures.length > 0) {
+        setError(`${tasks.length} folder(s) queued, but ${failures.length} failed: ${failures[0].error}`)
+      }
+      onOrganizeStarted(tasks.length)
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : String(e))
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  return (
+    <div className="library">
+      <div className="library-toolbar">
+        <div className="breadcrumbs">
+          {parent !== '' || path !== root ? (
+            <button className="btn btn-sm btn-ghost" onClick={() => load(parent)} disabled={!path || path === root}>
+              ↑ Up
+            </button>
+          ) : null}
+          {breadcrumbs.map((c, i) => (
+            <span key={c.path} className="breadcrumb-segment">
+              {i > 0 && <span className="breadcrumb-sep">/</span>}
+              <button className="breadcrumb-btn" onClick={() => load(c.path)} disabled={c.path === path}>
+                {c.label}
+              </button>
+            </span>
+          ))}
+        </div>
+        <input
+          className="filter-input"
+          placeholder="Filter folders…"
+          value={filterText}
+          onChange={(e) => setFilterText(e.target.value)}
+        />
+      </div>
+
+      {error && <div className="alert alert-error">{error}</div>}
+
+      <div className="card entry-list">
+        <div className="entry-row entry-row-header">
+          <input type="checkbox" checked={allVisibleSelected} onChange={toggleAllVisible} disabled={filtered.length === 0} />
+          <span className="entry-name-header">Name</span>
+          <span className="entry-tag-header">Provider tag</span>
+        </div>
+
+        {loading && <div className="empty-state">Loading…</div>}
+        {!loading && filtered.length === 0 && <div className="empty-state">No subfolders here.</div>}
+        {!loading &&
+          filtered.map((e) => (
+            <div key={e.path} className="entry-row" onDoubleClick={() => load(e.path)}>
+              <input type="checkbox" checked={selected.has(e.path)} onChange={() => toggle(e.path)} />
+              <button className="entry-name" onClick={() => load(e.path)} title="Open folder">
+                📁 {e.name}
+              </button>
+              <span className="entry-tag">
+                {e.ref ? (
+                  <span className="badge tag-badge">
+                    {e.ref.provider} #{e.ref.id}
+                  </span>
+                ) : (
+                  <span className="task-muted">untagged</span>
+                )}
+              </span>
+            </div>
+          ))}
+      </div>
+
+      <div className="library-footer">
+        <span className="task-muted">
+          {selected.size} folder{selected.size === 1 ? '' : 's'} selected
+        </span>
+        <button className="btn btn-primary" disabled={selected.size === 0 || submitting} onClick={handleOrganize}>
+          {submitting ? 'Queuing…' : `Organize ${selected.size > 0 ? selected.size : ''}`.trim()}
+        </button>
+      </div>
+    </div>
+  )
+}
+
+function rootLabel(root: string): string {
+  const parts = root.replace(/\/+$/, '').split('/')
+  return parts[parts.length - 1] || root
+}
