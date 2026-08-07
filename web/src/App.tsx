@@ -16,7 +16,7 @@ export default function App() {
   useEffect(() => {
     getConfig()
       .then((c) => setVersion(c.version))
-      .catch(() => {})
+      .catch(() => { })
   }, [])
 
   function handleOrganizeStarted(count: number) {
@@ -29,7 +29,7 @@ export default function App() {
     <div className="app">
       <header className="app-header">
         <div className="app-brand">
-          <img src="/favicon.svg" alt="" width={26} height={26} />
+          <img src="/favicon.png" alt="" width={52} height={52} />
           <span>Mangarium</span>
           {version && (
             <span className="version-badge" title="Build version - confirm this matches what you expect to be deployed">
