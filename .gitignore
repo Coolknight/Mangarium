@@ -1,8 +1,11 @@
 # Build output
+# leading slash anchors these to the repo root - unanchored "mangarium"
+# would also match the cmd/mangarium source directory and silently
+# exclude it from every commit
 /bin/
 /dist/
-mangarium
-mangarium-*
+/mangarium
+/mangarium-*
 
 # Local data (SQLite db + WAL files) if run outside Docker
 /data/
