@@ -42,10 +42,11 @@ CREATE TABLE IF NOT EXISTS task_logs (
 CREATE INDEX IF NOT EXISTS idx_task_logs_task_id ON task_logs(task_id, id);
 
 CREATE TABLE IF NOT EXISTS series_cache (
-	provider   TEXT NOT NULL,
-	ref_id     TEXT NOT NULL,
-	metadata   TEXT NOT NULL,
-	fetched_at TEXT NOT NULL,
+	provider       TEXT NOT NULL,
+	ref_id         TEXT NOT NULL,
+	metadata       TEXT NOT NULL,
+	fetched_at     TEXT NOT NULL,
+	schema_version INTEGER NOT NULL DEFAULT 0,
 	PRIMARY KEY (provider, ref_id)
 );
 
@@ -56,6 +57,16 @@ CREATE TABLE IF NOT EXISTS config (
 `
 
 const timeFormat = time.RFC3339Nano
+
+// seriesCacheSchemaVersion is bumped whenever a change to what
+// SeriesMetadata carries (a new field organize.go now depends on, like
+// ChapterVolumes) means an old cached JSON blob is no longer a complete
+// substitute for a live fetch. GetCachedSeries only ever returns a hit for
+// a row stamped with the CURRENT version - anything older is treated as a
+// cache miss so it gets re-fetched instead of silently serving a snapshot
+// taken before the field existed. Bump this again the next time
+// SeriesMetadata gains something organize.go relies on.
+const seriesCacheSchemaVersion = 1
 
 // Store wraps the SQLite database. A single *sql.DB with MaxOpenConns(1) is
 // used deliberately: SQLite only supports one writer at a time anyway, and
@@ -77,6 +88,12 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("store: apply schema: %w", err)
 	}
+	// CREATE TABLE IF NOT EXISTS above only creates series_cache.schema_version
+	// on a brand-new database - a database from before this column existed
+	// needs it added explicitly. Ignore the error: it only ever fails with
+	// "duplicate column name" once this has already run once.
+	db.Exec(`ALTER TABLE series_cache ADD COLUMN schema_version INTEGER NOT NULL DEFAULT 0`)
+
 	return &Store{db: db}, nil
 }
 
@@ -268,9 +285,9 @@ func (s *Store) CacheSeries(md model.SeriesMetadata) error {
 		return fmt.Errorf("store: marshal series metadata: %w", err)
 	}
 	_, err = s.db.Exec(`
-		INSERT INTO series_cache (provider, ref_id, metadata, fetched_at) VALUES (?, ?, ?, ?)
-		ON CONFLICT(provider, ref_id) DO UPDATE SET metadata = excluded.metadata, fetched_at = excluded.fetched_at
-	`, string(md.Ref.Provider), md.Ref.ID, string(data), time.Now().UTC().Format(timeFormat))
+		INSERT INTO series_cache (provider, ref_id, metadata, fetched_at, schema_version) VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT(provider, ref_id) DO UPDATE SET metadata = excluded.metadata, fetched_at = excluded.fetched_at, schema_version = excluded.schema_version
+	`, string(md.Ref.Provider), md.Ref.ID, string(data), time.Now().UTC().Format(timeFormat), seriesCacheSchemaVersion)
 	if err != nil {
 		return fmt.Errorf("store: cache series %s/%s: %w", md.Ref.Provider, md.Ref.ID, err)
 	}
@@ -282,8 +299,8 @@ func (s *Store) CacheSeries(md model.SeriesMetadata) error {
 // an error, just a signal to the caller to hit the provider API instead.
 func (s *Store) GetCachedSeries(ref model.SeriesRef, maxAge time.Duration) (*model.SeriesMetadata, error) {
 	var data, fetchedAt string
-	err := s.db.QueryRow(`SELECT metadata, fetched_at FROM series_cache WHERE provider = ? AND ref_id = ?`,
-		string(ref.Provider), ref.ID).Scan(&data, &fetchedAt)
+	err := s.db.QueryRow(`SELECT metadata, fetched_at FROM series_cache WHERE provider = ? AND ref_id = ? AND schema_version = ?`,
+		string(ref.Provider), ref.ID, seriesCacheSchemaVersion).Scan(&data, &fetchedAt)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/Coolknight/Mangarium/internal/model"
 )
@@ -164,6 +165,13 @@ func (m *MangaDex) fetchManga(ctx context.Context, id string) (*mangaDexMangaRes
 	return &parsed, nil
 }
 
+// aggregateRetries is how many times fetchAggregate retries after a
+// transient-looking failure (network error, 429, or 5xx) before giving up.
+// The aggregate call has intermittently been the one part of a MangaDex
+// lookup to fail while the main series lookup succeeds; a couple of quick
+// retries turn a one-off blip into a non-issue instead of a silent gap.
+const aggregateRetries = 3
+
 // fetchAggregate calls GET /manga/{id}/aggregate and returns the total
 // chapter/volume counts plus the chapter->volume mapping itself (chapter
 // number string -> volume number string), built directly from the
@@ -171,6 +179,23 @@ func (m *MangaDex) fetchManga(ctx context.Context, id string) (*mangaDexMangaRes
 // number, and each volume's "chapters" map is keyed by chapter number, so
 // no need to even unmarshal the chapter detail objects.
 func (m *MangaDex) fetchAggregate(ctx context.Context, id string) (chapters, volumes int, chapterVolumes map[string]string, err error) {
+	for attempt := 1; attempt <= aggregateRetries; attempt++ {
+		chapters, volumes, chapterVolumes, err = m.fetchAggregateOnce(ctx, id)
+		if err == nil {
+			return chapters, volumes, chapterVolumes, nil
+		}
+		if attempt < aggregateRetries {
+			select {
+			case <-time.After(time.Duration(attempt) * 500 * time.Millisecond):
+			case <-ctx.Done():
+				return 0, 0, nil, ctx.Err()
+			}
+		}
+	}
+	return 0, 0, nil, fmt.Errorf("after %d attempts: %w", aggregateRetries, err)
+}
+
+func (m *MangaDex) fetchAggregateOnce(ctx context.Context, id string) (chapters, volumes int, chapterVolumes map[string]string, err error) {
 	if err := m.limiter.Wait(ctx); err != nil {
 		return 0, 0, nil, err
 	}

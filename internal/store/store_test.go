@@ -1,6 +1,7 @@
 package store
 
 import (
+	"encoding/json"
 	"path/filepath"
 	"testing"
 	"time"
@@ -124,6 +125,41 @@ func TestSeriesCache(t *testing.T) {
 
 	if md, err := s.GetCachedSeries(ref, 0); err != nil || md != nil {
 		t.Errorf("expected stale cache (maxAge=0) to miss, got %+v, %v", md, err)
+	}
+}
+
+// TestSeriesCacheIgnoresPreSchemaVersionEntry reproduces the real bug: a
+// series organized once before ChapterVolumes (or any future field
+// organize.go comes to depend on) existed left behind a cache row with no
+// schema_version stamped (or an old one). Every run since would silently
+// keep reusing that pre-feature snapshot - metadata resolution looking
+// completely successful while a field it never had stayed permanently
+// empty. A row from an older schema version must be treated as a miss.
+func TestSeriesCacheIgnoresPreSchemaVersionEntry(t *testing.T) {
+	s := openTestStore(t)
+	ref := model.SeriesRef{Provider: model.ProviderMangaDex, ID: "e43a7f5b-6ae7-478d-a4d5-53c8dc3ce52f"}
+
+	data, err := json.Marshal(model.SeriesMetadata{Ref: ref, Title: "Tsue to Tsurugi no Wistoria"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a row written by a version of Mangarium before
+	// schema_version existed (defaults to 0) or by an older feature
+	// version, bypassing CacheSeries entirely - exactly what's sitting in
+	// a real user's database from before this column was introduced.
+	if _, err := s.db.Exec(
+		`INSERT INTO series_cache (provider, ref_id, metadata, fetched_at, schema_version) VALUES (?, ?, ?, ?, 0)`,
+		string(ref.Provider), ref.ID, string(data), time.Now().UTC().Format(timeFormat),
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	md, err := s.GetCachedSeries(ref, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if md != nil {
+		t.Fatalf("expected a pre-schema-version row to be treated as a cache miss, got a hit: %+v", md)
 	}
 }
 
