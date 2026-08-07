@@ -143,6 +143,71 @@ func TestCreateTasksRejectsPathOutsideRoot(t *testing.T) {
 	}
 }
 
+func TestTagFolder(t *testing.T) {
+	mux, root := newTestHandler(t)
+	untagged := filepath.Join(root, "Naruto")
+
+	rec := doJSON(t, mux, http.MethodPost, "/api/tag", tagFolderRequest{Path: untagged, Provider: "AniList", ID: "30013"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+
+	var resp struct {
+		Path string          `json:"path"`
+		Name string          `json:"name"`
+		Ref  model.SeriesRef `json:"ref"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	wantPath := filepath.Join(root, "Naruto {AniList-30013}")
+	if resp.Path != wantPath {
+		t.Errorf("path = %q, want %q", resp.Path, wantPath)
+	}
+	if resp.Ref.Provider != model.ProviderAniList || resp.Ref.ID != "30013" {
+		t.Errorf("ref = %+v", resp.Ref)
+	}
+	if _, err := os.Stat(wantPath); err != nil {
+		t.Errorf("renamed folder should exist on disk: %v", err)
+	}
+	if _, err := os.Stat(untagged); !os.IsNotExist(err) {
+		t.Errorf("old untagged path should no longer exist, stat err = %v", err)
+	}
+}
+
+func TestTagFolderRejectsAlreadyTaggedFolder(t *testing.T) {
+	mux, root := newTestHandler(t)
+	tagged := filepath.Join(root, "Dragon Ball {AniList-223}")
+
+	rec := doJSON(t, mux, http.MethodPost, "/api/tag", tagFolderRequest{Path: tagged, Provider: "MangaDex", ID: "abc"})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, body = %s, want 400 for an already-tagged folder", rec.Code, rec.Body.String())
+	}
+}
+
+func TestTagFolderRejectsUnknownProviderAndEmptyID(t *testing.T) {
+	mux, root := newTestHandler(t)
+	untagged := filepath.Join(root, "Naruto")
+
+	rec := doJSON(t, mux, http.MethodPost, "/api/tag", tagFolderRequest{Path: untagged, Provider: "GoogleBooks", ID: "1"})
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("unknown provider status = %d, want 400", rec.Code)
+	}
+
+	rec = doJSON(t, mux, http.MethodPost, "/api/tag", tagFolderRequest{Path: untagged, Provider: "AniList", ID: ""})
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("empty id status = %d, want 400", rec.Code)
+	}
+}
+
+func TestTagFolderRejectsPathOutsideRoot(t *testing.T) {
+	mux, _ := newTestHandler(t)
+	rec := doJSON(t, mux, http.MethodPost, "/api/tag", tagFolderRequest{Path: "/etc", Provider: "AniList", ID: "1"})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+}
+
 func TestHealthAndConfig(t *testing.T) {
 	mux, root := newTestHandler(t)
 

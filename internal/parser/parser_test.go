@@ -53,6 +53,11 @@ func TestParseFile(t *testing.T) {
 		{"Dragon Ball v01.cbz", model.FileKindVolumeArchive, f(1), nil},
 		{"Ch.32.5.cbz", model.FileKindChapterArchive, nil, f(32.5)},
 		{"Vol.12 Ch.0001.cbz", model.FileKindChapterArchive, f(12), f(1)},
+		// Comma decimal separator, common in Spanish/European releases -
+		// must be distinguished from the plain-integer case, not dropped.
+		{"capitulo-1,5.cbz", model.FileKindChapterArchive, nil, f(1.5)},
+		{"capitulo-1.cbz", model.FileKindChapterArchive, nil, f(1)},
+		{"Ch.32,5.cbz", model.FileKindChapterArchive, nil, f(32.5)},
 		{"Thumbs.db", model.FileKindTrash, nil, nil},
 		{".DS_Store", model.FileKindTrash, nil, nil},
 		{"series.nfo", model.FileKindOther, nil, nil},
@@ -95,7 +100,22 @@ func TestIsVolumeFolderName(t *testing.T) {
 		{"Volume 01", 1, true},
 		{"volume 12", 12, true},
 		{"Volume 032.5", 32.5, true},
+		{"Volume1", 1, true},
+		{"Vol1", 1, true},
+		{"Vol 1", 1, true},
+		{"Vol 01", 1, true},
+		{"Vol.1", 1, true},
+		{"Vol. 1", 1, true},
+		{"Vol. 01", 1, true},
+		{"V1", 1, true},
+		{"V01", 1, true},
+		{"v5", 5, true},
+		{"Vol.32,5", 32.5, true},
+		{"  Vol. 07  ", 7, true},
 		{"Chapter 01", 0, false},
+		{"Vinland Saga 5", 0, false},
+		{"Volume", 0, false},
+		{"Volume 01 Extra", 0, false},
 	}
 	for _, c := range cases {
 		got, ok := IsVolumeFolderName(c.name)

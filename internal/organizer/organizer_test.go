@@ -190,6 +190,73 @@ func TestOrganizeRenamesFolderBeforeMovingFiles(t *testing.T) {
 	}
 }
 
+func TestMoveFileRefusesToOverwriteADifferentFile(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "src.cbz")
+	dst := filepath.Join(dir, "dst.cbz")
+	os.WriteFile(src, []byte("source content"), 0o644)
+	os.WriteFile(dst, []byte("pre-existing content"), 0o644)
+
+	err := moveFile(src, dst)
+	if err == nil {
+		t.Fatal("moveFile silently overwrote an existing different file - this is exactly the data-loss bug being guarded against")
+	}
+
+	// Neither file should have been touched.
+	srcData, _ := os.ReadFile(src)
+	dstData, _ := os.ReadFile(dst)
+	if string(srcData) != "source content" {
+		t.Errorf("src content changed: %q", srcData)
+	}
+	if string(dstData) != "pre-existing content" {
+		t.Errorf("dst content changed: %q", dstData)
+	}
+}
+
+func TestOrganizeSurfacesCollisionInsteadOfLosingAFile(t *testing.T) {
+	root := t.TempDir()
+	seriesDir := filepath.Join(root, "Collision Test")
+	os.MkdirAll(seriesDir, 0o755)
+
+	// Two distinctly-named source files that (whatever the reason - a
+	// duplicate, or a misread number) both parse to chapter 1: this must
+	// never silently destroy one of them.
+	createZip(t, filepath.Join(seriesDir, "capitulo-1.cbz"), map[string]string{"1.jpg": "a"})
+	createZip(t, filepath.Join(seriesDir, "ch01.cbz"), map[string]string{"1.jpg": "b"})
+
+	sf, err := scanner.ScanSeriesFolder(seriesDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var errored bool
+	_, err = Organize(context.Background(), sf, nil, Options{}, func(e ProgressEvent) {
+		if e.Kind == EventError {
+			errored = true
+		}
+	}, nil)
+	if err != nil {
+		t.Fatalf("Organize: %v", err)
+	}
+	if !errored {
+		t.Error("expected a collision error event, got none")
+	}
+
+	// Exactly one of the two originals should have been renamed to
+	// "Chapter 001.cbz"; the OTHER original file must still exist
+	// untouched under its own name rather than having been destroyed.
+	_, chapterErr := os.Stat(filepath.Join(seriesDir, "Chapter 001.cbz"))
+	_, capituloErr := os.Stat(filepath.Join(seriesDir, "capitulo-1.cbz"))
+	_, chErr := os.Stat(filepath.Join(seriesDir, "ch01.cbz"))
+
+	if chapterErr != nil {
+		t.Errorf("expected the first-processed file to have become Chapter 001.cbz: %v", chapterErr)
+	}
+	if capituloErr != nil && chErr != nil {
+		t.Error("both original files are gone - one got silently destroyed instead of the move being refused")
+	}
+}
+
 func TestOrganizeRespectsShouldStopBetweenFiles(t *testing.T) {
 	root := t.TempDir()
 	seriesDir := filepath.Join(root, "Naruto {AniList-30013}")

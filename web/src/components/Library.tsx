@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import type { DirEntry } from '../types'
-import { ApiError, browse, createTasks } from '../api'
+import type { DirEntry, ProviderName } from '../types'
+import { ApiError, browse, createTasks, tagFolder } from '../api'
+import { providerUrl } from '../format'
+import { AddTagDialog } from './AddTagDialog'
 
 interface Props {
   onOrganizeStarted: (count: number) => void
@@ -16,6 +18,7 @@ export function Library({ onOrganizeStarted }: Props) {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
+  const [taggingEntry, setTaggingEntry] = useState<DirEntry | null>(null)
 
   const load = useCallback((target: string) => {
     setLoading(true)
@@ -95,6 +98,13 @@ export function Library({ onOrganizeStarted }: Props) {
     }
   }
 
+  async function handleAddTag(provider: ProviderName, id: string) {
+    if (!taggingEntry) return
+    await tagFolder(taggingEntry.path, provider, id)
+    setTaggingEntry(null)
+    load(path)
+  }
+
   return (
     <div className="library">
       <div className="library-toolbar">
@@ -141,11 +151,26 @@ export function Library({ onOrganizeStarted }: Props) {
               </button>
               <span className="entry-tag">
                 {e.ref ? (
-                  <span className="badge tag-badge">
-                    {e.ref.provider} #{e.ref.id}
-                  </span>
+                  <a
+                    className="badge tag-badge"
+                    href={providerUrl(e.ref)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={(ev) => ev.stopPropagation()}
+                    title={`Open on ${e.ref.provider}`}
+                  >
+                    {e.ref.provider} #{e.ref.id} ↗
+                  </a>
                 ) : (
-                  <span className="task-muted">untagged</span>
+                  <button
+                    className="btn btn-sm btn-ghost tag-add-btn"
+                    onClick={(ev) => {
+                      ev.stopPropagation()
+                      setTaggingEntry(e)
+                    }}
+                  >
+                    + Add tag
+                  </button>
                 )}
               </span>
             </div>
@@ -160,6 +185,10 @@ export function Library({ onOrganizeStarted }: Props) {
           {submitting ? 'Queuing…' : `Organize ${selected.size > 0 ? selected.size : ''}`.trim()}
         </button>
       </div>
+
+      {taggingEntry && (
+        <AddTagDialog folderName={taggingEntry.name} onSubmit={handleAddTag} onDismiss={() => setTaggingEntry(null)} />
+      )}
     </div>
   )
 }

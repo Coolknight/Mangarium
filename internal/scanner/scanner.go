@@ -116,7 +116,19 @@ func ScanSeriesFolder(path string) (model.SeriesFolder, error) {
 			return nil
 		}
 
-		sf.Files = append(sf.Files, parser.ParseFile(p, rel))
+		pf := parser.ParseFile(p, rel)
+		// A chapter whose own filename carries no volume marker can still
+		// belong to a volume if it's sitting inside a folder that's
+		// nothing but a volume marker itself ("Volume 01/Chapter 001.cbz").
+		// rel != "" guards against reading the series folder's own name
+		// (e.g. "One Piece {MangaDex-...}") as a volume marker for a
+		// chapter sitting directly in the series root.
+		if pf.Kind == model.FileKindChapterArchive && pf.VolumeNum == nil && rel != "" {
+			if volNum, ok := parser.IsVolumeFolderName(filepath.Base(filepath.Dir(p))); ok {
+				pf.VolumeNum = &volNum
+			}
+		}
+		sf.Files = append(sf.Files, pf)
 		return nil
 	})
 	if err != nil {

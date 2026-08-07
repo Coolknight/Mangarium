@@ -8,9 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/Coolknight/Mangarium/internal/model"
+	"github.com/Coolknight/Mangarium/internal/parser"
 	"github.com/Coolknight/Mangarium/internal/scanner"
 	"github.com/Coolknight/Mangarium/internal/task"
 )
@@ -38,6 +41,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/health", h.handleHealth)
 	mux.HandleFunc("GET /api/config", h.handleGetConfig)
 	mux.HandleFunc("GET /api/browse", h.handleBrowse)
+	mux.HandleFunc("POST /api/tag", h.handleTagFolder)
 
 	mux.HandleFunc("POST /api/tasks", h.handleCreateTasks)
 	mux.HandleFunc("GET /api/tasks", h.handleListTasks)
@@ -95,6 +99,77 @@ func (h *Handler) handleBrowse(w http.ResponseWriter, r *http.Request) {
 		"parent":  parent,
 		"root":    h.libraryRoot,
 		"entries": entries,
+	})
+}
+
+type tagFolderRequest struct {
+	Path     string `json:"path"`
+	Provider string `json:"provider"`
+	ID       string `json:"id"`
+}
+
+// handleTagFolder appends a "{Provider-ID}" tag to an untagged folder's
+// name so it can be identified on the next organize run. It only renames
+// the folder - it doesn't fetch metadata or touch any files inside it,
+// since the point is just to mark which series this is; the actual
+// metadata lookup happens later, when the folder is organized.
+func (h *Handler) handleTagFolder(w http.ResponseWriter, r *http.Request) {
+	var req tagFolderRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Errorf("invalid request body: %w", err))
+		return
+	}
+
+	provider := model.ProviderName(req.Provider)
+	switch provider {
+	case model.ProviderAniList, model.ProviderMangaDex, model.ProviderMangaUpdates:
+	default:
+		writeError(w, http.StatusBadRequest, fmt.Errorf("unknown provider %q", req.Provider))
+		return
+	}
+	id := strings.TrimSpace(req.ID)
+	if id == "" {
+		writeError(w, http.StatusBadRequest, errors.New("id must not be empty"))
+		return
+	}
+
+	resolved, err := h.resolvePath(req.Path)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	info, err := os.Stat(resolved)
+	if err != nil {
+		writeError(w, http.StatusNotFound, err)
+		return
+	}
+	if !info.IsDir() {
+		writeError(w, http.StatusBadRequest, fmt.Errorf("%q is not a directory", req.Path))
+		return
+	}
+
+	if existingRef, _ := parser.ParseFolderTag(info.Name()); existingRef != nil {
+		writeError(w, http.StatusBadRequest, fmt.Errorf("folder already tagged %s-%s", existingRef.Provider, existingRef.ID))
+		return
+	}
+
+	ref := model.SeriesRef{Provider: provider, ID: id}
+	newName := strings.TrimSpace(info.Name()) + " " + parser.FormatFolderTag(ref)
+	newPath := filepath.Join(filepath.Dir(resolved), newName)
+
+	if _, err := os.Stat(newPath); err == nil {
+		writeError(w, http.StatusConflict, fmt.Errorf("a folder named %q already exists", newName))
+		return
+	}
+	if err := os.Rename(resolved, newPath); err != nil {
+		writeError(w, http.StatusInternalServerError, fmt.Errorf("rename: %w", err))
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"path": newPath,
+		"name": newName,
+		"ref":  ref,
 	})
 }
 

@@ -390,6 +390,17 @@ func moveFile(src, dst string) error {
 	if src == dst {
 		return nil
 	}
+	// os.Rename silently replaces an existing dst on POSIX systems - if
+	// two different source files ever compute the same organized name
+	// (a mis-parsed chapter/volume number, or a genuine duplicate under a
+	// different original filename), that would destroy one of them with
+	// no warning. Refuse instead: leave both files exactly where they are
+	// and surface it as an error so the user can sort out the duplicate.
+	if _, err := os.Stat(dst); err == nil {
+		return fmt.Errorf("refusing to overwrite existing %q with %q - two files appear to have parsed to the same chapter/volume number; check for a duplicate or a chapter number Mangarium misread", dst, src)
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("stat %q: %w", dst, err)
+	}
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return err
 	}
