@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Coolknight/Mangarium/internal/auth"
 	"github.com/Coolknight/Mangarium/internal/model"
 	"github.com/Coolknight/Mangarium/internal/parser"
 	"github.com/Coolknight/Mangarium/internal/providers"
@@ -25,6 +26,7 @@ import (
 type Handler struct {
 	tasks       *task.Manager
 	providers   *providers.Registry
+	auth        *auth.Auth
 	libraryRoot string
 	version     string
 }
@@ -35,27 +37,84 @@ type Handler struct {
 // /library), configured via the MANGARIUM_LIBRARY_ROOT env var. version is
 // surfaced via /api/health and /api/config so it's possible to confirm
 // exactly which build is running instead of inferring it from behavior.
-func New(tasks *task.Manager, reg *providers.Registry, libraryRoot, version string) *Handler {
+// authSvc gates every route below except health/auth-status/login/logout -
+// see its own doc comment for when it's actually enforced.
+func New(tasks *task.Manager, reg *providers.Registry, authSvc *auth.Auth, libraryRoot, version string) *Handler {
 	root, err := filepath.Abs(libraryRoot)
 	if err != nil {
 		root = libraryRoot
 	}
-	return &Handler{tasks: tasks, providers: reg, libraryRoot: filepath.Clean(root), version: version}
+	return &Handler{tasks: tasks, providers: reg, auth: authSvc, libraryRoot: filepath.Clean(root), version: version}
 }
 
-// Register mounts every API route on mux.
+// Register mounts every API route on mux. Health, auth-status, login, and
+// logout are always reachable without a session - everything else requires
+// one whenever auth.Auth.Enabled() is true.
 func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/health", h.handleHealth)
-	mux.HandleFunc("GET /api/config", h.handleGetConfig)
-	mux.HandleFunc("GET /api/browse", h.handleBrowse)
-	mux.HandleFunc("GET /api/search", h.handleSearch)
-	mux.HandleFunc("POST /api/tag", h.handleTagFolder)
+	mux.HandleFunc("GET /api/auth-status", h.handleAuthStatus)
+	mux.HandleFunc("POST /api/login", h.handleLogin)
+	mux.HandleFunc("POST /api/logout", h.handleLogout)
 
-	mux.HandleFunc("POST /api/tasks", h.handleCreateTasks)
-	mux.HandleFunc("GET /api/tasks", h.handleListTasks)
-	mux.HandleFunc("GET /api/tasks/{id}", h.handleGetTask)
-	mux.HandleFunc("GET /api/tasks/{id}/logs", h.handleGetTaskLogs)
-	mux.HandleFunc("POST /api/tasks/{id}/cancel", h.handleCancelTask)
+	mux.HandleFunc("GET /api/config", h.requireAuth(h.handleGetConfig))
+	mux.HandleFunc("GET /api/browse", h.requireAuth(h.handleBrowse))
+	mux.HandleFunc("GET /api/search", h.requireAuth(h.handleSearch))
+	mux.HandleFunc("POST /api/tag", h.requireAuth(h.handleTagFolder))
+	mux.HandleFunc("POST /api/untag", h.requireAuth(h.handleUntagFolder))
+
+	mux.HandleFunc("POST /api/tasks", h.requireAuth(h.handleCreateTasks))
+	mux.HandleFunc("GET /api/tasks", h.requireAuth(h.handleListTasks))
+	mux.HandleFunc("GET /api/tasks/{id}", h.requireAuth(h.handleGetTask))
+	mux.HandleFunc("GET /api/tasks/{id}/logs", h.requireAuth(h.handleGetTaskLogs))
+	mux.HandleFunc("POST /api/tasks/{id}/cancel", h.requireAuth(h.handleCancelTask))
+}
+
+// requireAuth rejects the request with 401 unless auth.Auth says it's
+// carrying a valid session (or auth is disabled entirely, in which case
+// every request passes through unchanged).
+func (h *Handler) requireAuth(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !h.auth.IsAuthenticated(r) {
+			writeError(w, http.StatusUnauthorized, errors.New("authentication required"))
+			return
+		}
+		next(w, r)
+	}
+}
+
+func (h *Handler) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]bool{
+		"authEnabled":   h.auth.Enabled(),
+		"authenticated": h.auth.IsAuthenticated(r),
+	})
+}
+
+type loginRequest struct {
+	Username string `json:"username"`
+	Password string `json:"password"`
+}
+
+func (h *Handler) handleLogin(w http.ResponseWriter, r *http.Request) {
+	var req loginRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Errorf("invalid request body: %w", err))
+		return
+	}
+	if !h.auth.CheckCredentials(req.Username, req.Password) {
+		// A fixed delay on failed attempts only - a real login never
+		// waits on this, so it costs nothing for legitimate use while
+		// still slowing down naive brute-force guessing.
+		time.Sleep(400 * time.Millisecond)
+		writeError(w, http.StatusUnauthorized, errors.New("invalid username or password"))
+		return
+	}
+	h.auth.SetSessionCookie(w, r)
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (h *Handler) handleLogout(w http.ResponseWriter, r *http.Request) {
+	h.auth.ClearSessionCookie(w)
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 func (h *Handler) handleHealth(w http.ResponseWriter, r *http.Request) {
@@ -96,6 +155,11 @@ func (h *Handler) handleBrowse(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeError(w, http.StatusNotFound, err)
 		return
+	}
+	for i := range entries {
+		if entries[i].IsDir {
+			entries[i].IsOrganized = h.tasks.IsOrganized(entries[i].Path)
+		}
 	}
 
 	var parent string
@@ -198,6 +262,64 @@ func (h *Handler) handleTagFolder(w http.ResponseWriter, r *http.Request) {
 		"path": newPath,
 		"name": newName,
 		"ref":  ref,
+	})
+}
+
+type untagFolderRequest struct {
+	Path string `json:"path"`
+}
+
+// handleUntagFolder strips a "{Provider-ID}" tag off a folder's name,
+// undoing handleTagFolder (or an organize run's own rename) without
+// needing shell/OS access. Only renames the folder - nothing inside it,
+// and nothing already-organized (file names, ComicInfo.xml) is touched.
+func (h *Handler) handleUntagFolder(w http.ResponseWriter, r *http.Request) {
+	var req untagFolderRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Errorf("invalid request body: %w", err))
+		return
+	}
+
+	resolved, err := h.resolvePath(req.Path)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	info, err := os.Stat(resolved)
+	if err != nil {
+		writeError(w, http.StatusNotFound, err)
+		return
+	}
+	if !info.IsDir() {
+		writeError(w, http.StatusBadRequest, fmt.Errorf("%q is not a directory", req.Path))
+		return
+	}
+
+	ref, cleanName := parser.ParseFolderTag(info.Name())
+	if ref == nil {
+		writeError(w, http.StatusBadRequest, errors.New("folder is not tagged"))
+		return
+	}
+	if cleanName == "" {
+		writeError(w, http.StatusBadRequest, errors.New("folder name is only a tag - nothing would be left to rename it to"))
+		return
+	}
+
+	newPath := filepath.Join(filepath.Dir(resolved), cleanName)
+	if newPath != resolved {
+		if _, err := os.Stat(newPath); err == nil {
+			writeError(w, http.StatusConflict, fmt.Errorf("a folder named %q already exists", cleanName))
+			return
+		}
+		if err := os.Rename(resolved, newPath); err != nil {
+			writeError(w, http.StatusInternalServerError, fmt.Errorf("rename: %w", err))
+			return
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"path": newPath,
+		"name": cleanName,
 	})
 }
 

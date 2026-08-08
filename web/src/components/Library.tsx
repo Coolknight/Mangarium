@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { DirEntry, ProviderName } from '../types'
-import { ApiError, browse, createTasks, tagFolder } from '../api'
+import { ApiError, browse, createTasks, tagFolder, untagFolder } from '../api'
 import { providerUrl } from '../format'
 import { AddTagDialog } from './AddTagDialog'
 
@@ -67,15 +67,18 @@ export function Library({ onOrganizeStarted }: Props) {
     })
   }
 
-  const allVisibleSelected = filtered.length > 0 && filtered.every((e) => selected.has(e.path))
+  // Only folders are valid organize targets - files show up for visibility
+  // but can't be selected or navigated into.
+  const selectableVisible = useMemo(() => filtered.filter((e) => e.isDir), [filtered])
+  const allVisibleSelected = selectableVisible.length > 0 && selectableVisible.every((e) => selected.has(e.path))
 
   function toggleAllVisible() {
     setSelected((prev) => {
       const next = new Set(prev)
       if (allVisibleSelected) {
-        filtered.forEach((e) => next.delete(e.path))
+        selectableVisible.forEach((e) => next.delete(e.path))
       } else {
-        filtered.forEach((e) => next.add(e.path))
+        selectableVisible.forEach((e) => next.add(e.path))
       }
       return next
     })
@@ -103,6 +106,15 @@ export function Library({ onOrganizeStarted }: Props) {
     await tagFolder(taggingEntry.path, provider, id)
     setTaggingEntry(null)
     load(path)
+  }
+
+  async function handleRemoveTag(entry: DirEntry) {
+    try {
+      await untagFolder(entry.path)
+      load(path)
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : String(e))
+    }
   }
 
   return (
@@ -141,40 +153,70 @@ export function Library({ onOrganizeStarted }: Props) {
         </div>
 
         {loading && <div className="empty-state">Loading…</div>}
-        {!loading && filtered.length === 0 && <div className="empty-state">No subfolders here.</div>}
+        {!loading && filtered.length === 0 && <div className="empty-state">Nothing here.</div>}
         {!loading &&
-          filtered.map((e) => (
-            <div key={e.path} className="entry-row" onDoubleClick={() => load(e.path)}>
-              <input type="checkbox" checked={selected.has(e.path)} onChange={() => toggle(e.path)} />
-              <button className="entry-name" onClick={() => load(e.path)} title="Open folder">
-                📁 {e.name}
-              </button>
-              <span className="entry-tag">
-                {e.ref ? (
-                  <a
-                    className="badge tag-badge"
-                    href={providerUrl(e.ref)}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    onClick={(ev) => ev.stopPropagation()}
-                    title={`Open on ${e.ref.provider}`}
-                  >
-                    {e.ref.provider} #{e.ref.id} ↗
-                  </a>
-                ) : (
-                  <button
-                    className="btn btn-sm btn-ghost tag-add-btn"
-                    onClick={(ev) => {
-                      ev.stopPropagation()
-                      setTaggingEntry(e)
-                    }}
-                  >
-                    + Add tag
+          filtered.map((e) =>
+            e.isDir ? (
+              <div key={e.path} className="entry-row" onDoubleClick={() => load(e.path)}>
+                <input type="checkbox" checked={selected.has(e.path)} onChange={() => toggle(e.path)} />
+                <div className="entry-name-cell">
+                  <button className="entry-name" onClick={() => load(e.path)} title="Open folder">
+                    📁 {e.name}
                   </button>
-                )}
-              </span>
-            </div>
-          ))}
+                  {e.isOrganized && (
+                    <span className="organized-badge" title="Already organized - matches what Mangarium last wrote here">
+                      ✓
+                    </span>
+                  )}
+                </div>
+                <span className="entry-tag">
+                  {e.ref ? (
+                    <>
+                      <a
+                        className="badge tag-badge"
+                        href={providerUrl(e.ref)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={(ev) => ev.stopPropagation()}
+                        title={`Open on ${e.ref.provider}`}
+                      >
+                        {e.ref.provider} #{e.ref.id} ↗
+                      </a>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-ghost tag-remove-btn"
+                        title="Remove tag"
+                        onClick={(ev) => {
+                          ev.stopPropagation()
+                          handleRemoveTag(e)
+                        }}
+                      >
+                        ✕
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      className="btn btn-sm btn-ghost tag-add-btn"
+                      onClick={(ev) => {
+                        ev.stopPropagation()
+                        setTaggingEntry(e)
+                      }}
+                    >
+                      + Add tag
+                    </button>
+                  )}
+                </span>
+              </div>
+            ) : (
+              <div key={e.path} className="entry-row entry-row-file">
+                <input type="checkbox" disabled title="Files can't be organized directly - select their containing folder" />
+                <span className="entry-name entry-name-file" title={e.name}>
+                  📄 {e.name}
+                </span>
+                <span className="entry-tag" />
+              </div>
+            ),
+          )}
       </div>
 
       <div className="library-footer">

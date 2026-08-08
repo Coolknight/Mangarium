@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react'
 import './App.css'
 import { Library } from './components/Library'
 import { TaskList } from './components/TaskList'
-import { getConfig } from './api'
+import { LoginScreen } from './components/LoginScreen'
+import { getAuthStatus, getConfig, logout, setUnauthorizedHandler } from './api'
 
 type Tab = 'library' | 'tasks'
 
@@ -10,6 +11,9 @@ export default function App() {
   const [tab, setTab] = useState<Tab>('library')
   const [toast, setToast] = useState<string | null>(null)
   const [version, setVersion] = useState<string | null>(null)
+  const [authEnabled, setAuthEnabled] = useState(false)
+  const [authenticated, setAuthenticated] = useState(false)
+  const [authChecked, setAuthChecked] = useState(false)
 
   // Surfaced so "did my fix actually get deployed" is a glance at the
   // header instead of a guessing game from symptoms.
@@ -19,10 +23,32 @@ export default function App() {
       .catch(() => { })
   }, [])
 
+  useEffect(() => {
+    setUnauthorizedHandler(() => setAuthenticated(false))
+    getAuthStatus()
+      .then((s) => {
+        setAuthEnabled(s.authEnabled)
+        setAuthenticated(s.authenticated)
+      })
+      .catch(() => { })
+      .finally(() => setAuthChecked(true))
+  }, [])
+
   function handleOrganizeStarted(count: number) {
     setToast(`Queued ${count} folder${count === 1 ? '' : 's'} for organizing.`)
     setTab('tasks')
     setTimeout(() => setToast(null), 4000)
+  }
+
+  async function handleLogout() {
+    await logout().catch(() => { })
+    setAuthenticated(false)
+  }
+
+  if (!authChecked) return null
+
+  if (authEnabled && !authenticated) {
+    return <LoginScreen onLoggedIn={() => setAuthenticated(true)} />
   }
 
   return (
@@ -45,6 +71,11 @@ export default function App() {
             Tasks
           </button>
         </nav>
+        {authEnabled && (
+          <button className="btn btn-sm btn-ghost" onClick={handleLogout}>
+            Log out
+          </button>
+        )}
       </header>
 
       {toast && <div className="toast">{toast}</div>}

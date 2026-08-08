@@ -173,6 +173,40 @@ func TestEnqueueAndRunWithoutProviderTag(t *testing.T) {
 	}
 }
 
+func TestIsOrganizedTracksFolderState(t *testing.T) {
+	root := t.TempDir()
+	seriesDir := filepath.Join(root, "Untagged Series")
+	os.MkdirAll(seriesDir, 0o755)
+	createZip(t, filepath.Join(seriesDir, "c001.cbz"))
+
+	m, _ := newTestManager(t)
+
+	if m.IsOrganized(seriesDir) {
+		t.Fatal("a folder that was never organized should not report as organized")
+	}
+
+	m.Start()
+	defer m.Stop()
+
+	task, err := m.Enqueue(seriesDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForStatus(t, m, task.ID, model.TaskCompleted, 5*time.Second)
+
+	if !m.IsOrganized(seriesDir) {
+		t.Fatal("expected the folder to report as organized right after a successful run")
+	}
+
+	// Drop a new file into the folder from outside Mangarium - the
+	// recorded signature should no longer match, and should self-heal
+	// (stop being reported organized) rather than staying stuck.
+	createZip(t, filepath.Join(seriesDir, "c002.cbz"))
+	if m.IsOrganized(seriesDir) {
+		t.Error("expected IsOrganized to report false once the folder's contents changed")
+	}
+}
+
 func TestCancelPendingTaskIsImmediate(t *testing.T) {
 	m, _ := newTestManager(t)
 	// Not calling Start(): task manager has no running workers, so a

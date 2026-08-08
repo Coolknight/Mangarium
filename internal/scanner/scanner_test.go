@@ -16,6 +16,50 @@ func touch(t *testing.T, path string) {
 	}
 }
 
+func TestListDirIncludesFilesAndFoldersFirst(t *testing.T) {
+	root := t.TempDir()
+	os.MkdirAll(filepath.Join(root, "Zeta Series"), 0o755)
+	os.MkdirAll(filepath.Join(root, "Alpha Series {AniList-1}"), 0o755)
+	touch(t, filepath.Join(root, "notes.txt"))
+	touch(t, filepath.Join(root, "download.sh"))
+
+	entries, err := ListDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 4 {
+		t.Fatalf("got %d entries, want 4 (2 dirs + 2 files), got: %+v", len(entries), entries)
+	}
+
+	// Directories first (alphabetical), then files (alphabetical).
+	wantOrder := []struct {
+		name  string
+		isDir bool
+	}{
+		{"Alpha Series {AniList-1}", true},
+		{"Zeta Series", true},
+		{"download.sh", false},
+		{"notes.txt", false},
+	}
+	for i, want := range wantOrder {
+		if entries[i].Name != want.name || entries[i].IsDir != want.isDir {
+			t.Errorf("entries[%d] = %+v, want name=%q isDir=%v", i, entries[i], want.name, want.isDir)
+		}
+	}
+
+	for _, e := range entries {
+		if !e.IsDir && (e.Ref != nil || e.IsTagged) {
+			t.Errorf("file entry %q should not have tag data: %+v", e.Name, e)
+		}
+	}
+	// The tagged directory should still carry its ref.
+	for _, e := range entries {
+		if e.Name == "Alpha Series {AniList-1}" && (e.Ref == nil || !e.IsTagged) {
+			t.Errorf("tagged directory entry missing ref: %+v", e)
+		}
+	}
+}
+
 func TestScanSeriesFolderInfersVolumeFromFolderName(t *testing.T) {
 	root := t.TempDir()
 	seriesDir := filepath.Join(root, "One Piece {AniList-30013}")
