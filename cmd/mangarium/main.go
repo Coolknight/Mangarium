@@ -4,7 +4,10 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/base64"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -14,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Coolknight/Mangarium/internal/auth"
 	"github.com/Coolknight/Mangarium/internal/providers"
 	"github.com/Coolknight/Mangarium/internal/server"
 	"github.com/Coolknight/Mangarium/internal/store"
@@ -50,12 +54,20 @@ func main() {
 	}
 	defer st.Close()
 
+	secret, err := getOrCreateSessionSecret(st)
+	if err != nil {
+		slog.Error("load session secret", "err", err)
+		os.Exit(1)
+	}
+	authSvc := auth.New(cfg.adminUsername, cfg.adminPassword, secret)
+	slog.Info("auth", "enabled", authSvc.Enabled())
+
 	registry := providers.NewRegistry(&http.Client{Timeout: 20 * time.Second})
 	manager := task.NewManager(st, registry, cfg.workers)
 	manager.Start()
 	defer manager.Stop()
 
-	handler, err := server.New(manager, registry, cfg.libraryRoot, version)
+	handler, err := server.New(manager, registry, authSvc, cfg.libraryRoot, version)
 	if err != nil {
 		slog.Error("build server", "err", err)
 		os.Exit(1)
@@ -95,19 +107,47 @@ func main() {
 }
 
 type config struct {
-	libraryRoot string
-	dataDir     string
-	port        string
-	workers     int
+	libraryRoot   string
+	dataDir       string
+	port          string
+	workers       int
+	adminUsername string
+	adminPassword string
 }
 
 func loadConfig() config {
 	return config{
-		libraryRoot: envOr("MANGARIUM_LIBRARY_ROOT", "/library"),
-		dataDir:     envOr("MANGARIUM_DATA_DIR", "/data"),
-		port:        envOr("MANGARIUM_PORT", "8080"),
-		workers:     envIntOr("MANGARIUM_WORKERS", 2),
+		libraryRoot:   envOr("MANGARIUM_LIBRARY_ROOT", "/library"),
+		dataDir:       envOr("MANGARIUM_DATA_DIR", "/data"),
+		port:          envOr("MANGARIUM_PORT", "8080"),
+		workers:       envIntOr("MANGARIUM_WORKERS", 2),
+		adminUsername: envOr("ADMIN_USERNAME", ""),
+		adminPassword: envOr("ADMIN_PASSWORD", ""),
 	}
+}
+
+// getOrCreateSessionSecret returns a stable HMAC signing key for session
+// cookies, persisting it in the store's config table so sessions survive
+// restarts/redeploys instead of invalidating on every process start.
+func getOrCreateSessionSecret(st *store.Store) ([]byte, error) {
+	if existing, ok, err := st.GetConfig("sessionSecret"); err != nil {
+		return nil, err
+	} else if ok {
+		secret, err := base64.StdEncoding.DecodeString(existing)
+		if err != nil {
+			return nil, fmt.Errorf("decode stored session secret: %w", err)
+		}
+		return secret, nil
+	}
+
+	secret := make([]byte, 32)
+	if _, err := rand.Read(secret); err != nil {
+		return nil, fmt.Errorf("generate session secret: %w", err)
+	}
+	if err := st.SetConfig("sessionSecret", base64.StdEncoding.EncodeToString(secret)); err != nil {
+		return nil, fmt.Errorf("persist session secret: %w", err)
+	}
+	return secret, nil
 }
 
 func envOr(key, fallback string) string {

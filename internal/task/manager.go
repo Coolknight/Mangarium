@@ -257,8 +257,39 @@ func (m *Manager) run(t *model.Task) {
 	case err != nil:
 		m.finish(t, model.TaskFailed, err.Error())
 	default:
+		if sig, sigErr := scanner.ComputeFolderSignature(finalPath); sigErr == nil {
+			if err := m.store.SaveOrganizedSignature(finalPath, sig); err != nil {
+				slog.Warn("task: save organized signature", "task", t.ID, "err", err)
+			}
+		} else {
+			slog.Warn("task: compute organized signature", "task", t.ID, "err", sigErr)
+		}
 		m.finish(t, model.TaskCompleted, "")
 	}
+}
+
+// IsOrganized reports whether folderPath's contents still match what was
+// recorded the last time it was successfully organized. The common case -
+// a folder that was never organized - costs a single indexed lookup with
+// no filesystem access; the recursive walk to compare contents only runs
+// for folders that already have a recorded signature.
+func (m *Manager) IsOrganized(folderPath string) bool {
+	want, err := m.store.GetOrganizedSignature(folderPath)
+	if err != nil || want == nil {
+		return false
+	}
+	got, err := scanner.ComputeFolderSignature(folderPath)
+	if err != nil {
+		return false
+	}
+	if got.Equal(*want) {
+		return true
+	}
+	// Contents changed since organize last ran (a new chapter dropped in,
+	// a file removed, etc.) - drop the stale record instead of leaving it
+	// to be recomputed and re-rejected on every future browse.
+	_ = m.store.DeleteOrganizedSignature(folderPath)
+	return false
 }
 
 func (m *Manager) resolveMetadata(ref model.SeriesRef) (*model.SeriesMetadata, error) {

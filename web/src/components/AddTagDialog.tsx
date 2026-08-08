@@ -31,7 +31,7 @@ function defaultQuery(folderName: string): string {
  * folder - metadata isn't fetched until organize actually runs.
  */
 export function AddTagDialog({ folderName, onSubmit, onDismiss }: Props) {
-  const [provider, setProvider] = useState<ProviderName>('AniList')
+  const [provider, setProvider] = useState<ProviderName>('MangaDex')
   const [query, setQuery] = useState(() => defaultQuery(folderName))
   const [results, setResults] = useState<SearchResult[] | null>(null)
   const [searching, setSearching] = useState(false)
@@ -130,7 +130,20 @@ export function AddTagDialog({ folderName, onSubmit, onDismiss }: Props) {
                 onClick={() => handlePick(r)}
               >
                 {r.coverImageUrl ? (
-                  <img src={r.coverImageUrl} alt="" className="search-result-cover" />
+                  // referrerPolicy is required here: MangaDex's cover CDN
+                  // hotlink-blocks any request carrying a Referer header
+                  // from outside mangadex.org by silently swapping in a
+                  // generic "read this at MangaDex" placeholder image -
+                  // browsers send that header automatically for <img>
+                  // tags (curl/Go's http.Client don't), which is why every
+                  // result looked like the same picture. Suppressing the
+                  // referrer entirely gets the real cover back.
+                  <img
+                    src={r.coverImageUrl}
+                    alt=""
+                    className="search-result-cover"
+                    referrerPolicy="no-referrer"
+                  />
                 ) : (
                   <div className="search-result-cover search-result-cover-placeholder">📖</div>
                 )}

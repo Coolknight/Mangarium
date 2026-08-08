@@ -15,17 +15,27 @@ import (
 
 // DirEntry is a lightweight directory listing row used by the frontend's
 // folder browser to let a user navigate the filesystem and pick a library
-// root or specific series folders.
+// root or specific series folders. Files are included alongside
+// directories (with IsDir false and no Ref/IsTagged, since tagging only
+// applies to a series folder) purely so the browser shows what's actually
+// there instead of silently hiding loose files.
+//
+// IsOrganized is left false by ListDir itself - it has no store access -
+// and is filled in by the API handler, which is the layer that already
+// talks to the task manager.
 type DirEntry struct {
-	Name     string           `json:"name"`
-	Path     string           `json:"path"`
-	Ref      *model.SeriesRef `json:"ref,omitempty"`
-	IsTagged bool             `json:"isTagged"`
+	Name        string           `json:"name"`
+	Path        string           `json:"path"`
+	IsDir       bool             `json:"isDir"`
+	Ref         *model.SeriesRef `json:"ref,omitempty"`
+	IsTagged    bool             `json:"isTagged"`
+	IsOrganized bool             `json:"isOrganized"`
 }
 
-// ListDir lists the immediate subdirectories of path, sorted by name. It is
-// cheap (a single readdir, no recursion) so it stays fast even when a
-// library root holds thousands of series folders.
+// ListDir lists the immediate contents of path - directories first, then
+// files, each group sorted by name - so a folder full of thousands of
+// series still shows them up top. It is cheap (a single readdir, no
+// recursion) so it stays fast even at that scale.
 func ListDir(path string) ([]DirEntry, error) {
 	entries, err := os.ReadDir(path)
 	if err != nil {
@@ -34,18 +44,29 @@ func ListDir(path string) ([]DirEntry, error) {
 
 	out := make([]DirEntry, 0, len(entries))
 	for _, e := range entries {
-		if !e.IsDir() {
+		if e.IsDir() {
+			ref, _ := parser.ParseFolderTag(e.Name())
+			out = append(out, DirEntry{
+				Name:     e.Name(),
+				Path:     filepath.Join(path, e.Name()),
+				IsDir:    true,
+				Ref:      ref,
+				IsTagged: ref != nil,
+			})
 			continue
 		}
-		ref, _ := parser.ParseFolderTag(e.Name())
 		out = append(out, DirEntry{
-			Name:     e.Name(),
-			Path:     filepath.Join(path, e.Name()),
-			Ref:      ref,
-			IsTagged: ref != nil,
+			Name:  e.Name(),
+			Path:  filepath.Join(path, e.Name()),
+			IsDir: false,
 		})
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].IsDir != out[j].IsDir {
+			return out[i].IsDir
+		}
+		return out[i].Name < out[j].Name
+	})
 	return out, nil
 }
 
@@ -60,6 +81,9 @@ func ListSeriesFolders(root string) ([]model.SeriesFolder, error) {
 	}
 	out := make([]model.SeriesFolder, 0, len(entries))
 	for _, e := range entries {
+		if !e.IsDir {
+			continue
+		}
 		_, clean := parser.ParseFolderTag(e.Name)
 		out = append(out, model.SeriesFolder{
 			Path:       e.Path,
@@ -69,6 +93,37 @@ func ListSeriesFolders(root string) ([]model.SeriesFolder, error) {
 		})
 	}
 	return out, nil
+}
+
+// ComputeFolderSignature walks root recursively and summarizes every
+// regular file found under it - count, total size, newest modification
+// time. It never reads a file's content, only os.Stat/os.ReadDir
+// metadata, so it costs about the same as ScanSeriesFolder's walk despite
+// covering every file in the tree.
+func ComputeFolderSignature(root string) (model.FolderSignature, error) {
+	var sig model.FolderSignature
+	err := filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		sig.FileCount++
+		sig.TotalSize += info.Size()
+		if info.ModTime().After(sig.MaxModTime) {
+			sig.MaxModTime = info.ModTime()
+		}
+		return nil
+	})
+	if err != nil {
+		return model.FolderSignature{}, fmt.Errorf("scanner: compute folder signature %q: %w", root, err)
+	}
+	return sig, nil
 }
 
 // ScanSeriesFolder walks a single series folder recursively and parses

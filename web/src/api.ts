@@ -9,12 +9,25 @@ class ApiError extends Error {
   }
 }
 
+let onUnauthorized: (() => void) | null = null
+
+/** Registers a callback fired whenever a request comes back 401, so the app
+ * can fall back to the login screen if a session expires mid-use instead of
+ * just showing a raw error. Login/logout/auth-status calls are exempt since
+ * a 401 there is an expected, already-handled outcome. */
+export function setUnauthorizedHandler(fn: () => void) {
+  onUnauthorized = fn
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
     ...init,
     headers: { 'Content-Type': 'application/json', ...init?.headers },
   })
   if (!res.ok) {
+    if (res.status === 401 && !path.startsWith('/api/login') && !path.startsWith('/api/auth-status')) {
+      onUnauthorized?.()
+    }
     let message = res.statusText
     try {
       const body = await res.json()
@@ -58,6 +71,13 @@ export function createTasks(
   })
 }
 
+export function untagFolder(path: string): Promise<{ path: string; name: string }> {
+  return request('/api/untag', {
+    method: 'POST',
+    body: JSON.stringify({ path }),
+  })
+}
+
 export function cancelTask(id: string): Promise<Task> {
   return request(`/api/tasks/${encodeURIComponent(id)}/cancel`, { method: 'POST' })
 }
@@ -76,6 +96,21 @@ export function tagFolder(
     method: 'POST',
     body: JSON.stringify({ path, provider, id }),
   })
+}
+
+export function getAuthStatus(): Promise<{ authEnabled: boolean; authenticated: boolean }> {
+  return request('/api/auth-status')
+}
+
+export function login(username: string, password: string): Promise<{ ok: boolean }> {
+  return request('/api/login', {
+    method: 'POST',
+    body: JSON.stringify({ username, password }),
+  })
+}
+
+export function logout(): Promise<{ ok: boolean }> {
+  return request('/api/logout', { method: 'POST' })
 }
 
 export { ApiError }

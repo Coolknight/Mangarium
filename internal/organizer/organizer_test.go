@@ -260,6 +260,39 @@ func TestOrganizeRenamesFolderBeforeMovingFiles(t *testing.T) {
 	}
 }
 
+func TestOrganizeRemovesStalePoster(t *testing.T) {
+	root := t.TempDir()
+	seriesDir := filepath.Join(root, "Dragon Ball {AniList-223}")
+	if err := os.MkdirAll(seriesDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	createZip(t, filepath.Join(seriesDir, "capitulo-1.cbz"), map[string]string{"1.jpg": "a"})
+	if err := os.WriteFile(filepath.Join(seriesDir, "poster.jpg"), []byte("old poster"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	sf, err := scanner.ScanSeriesFolder(seriesDir)
+	if err != nil {
+		t.Fatalf("ScanSeriesFolder: %v", err)
+	}
+
+	// CoverImageURL is set to prove Organize no longer downloads a poster
+	// even when metadata would previously have triggered one - reader apps
+	// like Kavita can misidentify a loose poster image as its own series.
+	md := &model.SeriesMetadata{Ref: *sf.Ref, Title: "Dragon Ball", CoverImageURL: "https://example.com/cover.jpg"}
+
+	finalPath, err := Organize(context.Background(), sf, md, DefaultOptions(), nil, nil)
+	if err != nil {
+		t.Fatalf("Organize: %v", err)
+	}
+
+	for _, ext := range []string{".jpg", ".jpeg", ".png", ".webp", ".gif"} {
+		if _, err := os.Stat(filepath.Join(finalPath, "poster"+ext)); !os.IsNotExist(err) {
+			t.Errorf("expected no poster%s after Organize, stat err = %v", ext, err)
+		}
+	}
+}
+
 func TestMoveFileRefusesToOverwriteADifferentFile(t *testing.T) {
 	dir := t.TempDir()
 	src := filepath.Join(dir, "src.cbz")

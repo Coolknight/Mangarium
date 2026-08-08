@@ -12,8 +12,10 @@ export interface SeriesRef {
 export interface DirEntry {
   name: string
   path: string
+  isDir: boolean
   ref?: SeriesRef
   isTagged: boolean
+  isOrganized: boolean
 }
 
 export interface BrowseResponse {

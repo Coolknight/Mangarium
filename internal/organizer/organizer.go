@@ -1,7 +1,7 @@
 // Package organizer performs every filesystem mutation Mangarium makes to a
 // series folder: renaming chapters/volumes with zero-padded numbers,
 // grouping chapters into "Volume NN" folders, injecting ComicInfo.xml into
-// each archive, downloading the poster, and deleting junk files.
+// each archive, and deleting junk files.
 //
 // It never talks to an external API itself — callers resolve a
 // model.SeriesMetadata (via the providers package) and pass it in, so this
@@ -14,7 +14,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
@@ -28,8 +27,6 @@ import (
 
 // Options controls optional behavior of Organize.
 type Options struct {
-	// DownloadPoster fetches Metadata.CoverImageURL into the series folder.
-	DownloadPoster bool
 	// DropTrashInsideArchives removes junk entries (Thumbs.db, __MACOSX/*)
 	// found zipped up inside an archive while rewriting its ComicInfo.xml.
 	DropTrashInsideArchives bool
@@ -40,7 +37,7 @@ type Options struct {
 
 // DefaultOptions is what the API/task layer uses unless a caller opts out.
 func DefaultOptions() Options {
-	return Options{DownloadPoster: true, DropTrashInsideArchives: true, RenameSeriesFolder: true}
+	return Options{DropTrashInsideArchives: true, RenameSeriesFolder: true}
 }
 
 // EventKind categorizes a ProgressEvent for the frontend's task log.
@@ -72,8 +69,8 @@ var ErrStopped = fmt.Errorf("organizer: stopped before completion")
 // with zero-padded numbers, groups chapters into volume folders, writes
 // ComicInfo.xml into every archive it can (currently .cbz/.zip; .cbr/.rar
 // archives are renamed and moved into place but left otherwise untouched,
-// since there's no free RAR encoder to rewrite them with), downloads the
-// poster, and deletes junk files.
+// since there's no free RAR encoder to rewrite them with), and deletes junk
+// files.
 //
 // shouldStop is polled once per archive, only between files — never in the
 // middle of rewriting one — so a requested cancellation always leaves every
@@ -121,15 +118,12 @@ func Organize(ctx context.Context, sf model.SeriesFolder, md *model.SeriesMetada
 		}
 	}
 
-	// 3. Download the poster before touching any archive, so partial
-	// progress on a large series still leaves useful metadata behind.
-	if opts.DownloadPoster && md != nil && md.CoverImageURL != "" {
-		if path, err := DownloadPoster(ctx, md.CoverImageURL, folderPath); err != nil {
-			progress(ProgressEvent{Kind: EventWarning, Message: fmt.Sprintf("could not download poster: %v", err)})
-		} else {
-			progress(ProgressEvent{Kind: EventInfo, Message: fmt.Sprintf("downloaded poster to %q", filepath.Base(path))})
-		}
-	}
+	// 3. Remove any poster file a previous Mangarium version downloaded.
+	// Reader apps like Kavita can misidentify a loose image file sitting
+	// next to the volume folders as a series/chapter of its own, so
+	// Mangarium no longer writes one - and cleans up any it wrote before,
+	// same as re-running organize on an old library.
+	removeStalePoster(folderPath)
 
 	// 4. Fill in volume numbers for chapters that carry no volume signal
 	// of their own (filename or containing folder name) using the
@@ -466,56 +460,10 @@ func moveFile(src, dst string) error {
 	return os.Remove(src)
 }
 
-var posterExtByContentType = map[string]string{
-	"image/jpeg": ".jpg",
-	"image/jpg":  ".jpg",
-	"image/png":  ".png",
-	"image/webp": ".webp",
-	"image/gif":  ".gif",
-}
-
-// DownloadPoster fetches url into destDir as "poster<ext>", removing any
-// previously downloaded poster file (regardless of its extension) first so
-// re-running organize doesn't leave stale posters of a different format
-// behind.
-func DownloadPoster(ctx context.Context, url, destDir string) (string, error) {
+// removeStalePoster deletes a "poster.<ext>" file, if any, from a folder
+// organized by a Mangarium version that used to download one.
+func removeStalePoster(destDir string) {
 	for _, ext := range []string{".jpg", ".jpeg", ".png", ".webp", ".gif"} {
 		_ = os.Remove(filepath.Join(destDir, "poster"+ext))
 	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return "", fmt.Errorf("build request: %w", err)
-	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("download: %w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("download: status %d", resp.StatusCode)
-	}
-
-	ext := posterExtByContentType[strings.ToLower(strings.Split(resp.Header.Get("Content-Type"), ";")[0])]
-	if ext == "" {
-		ext = strings.ToLower(filepath.Ext(url))
-	}
-	if ext == "" || len(ext) > 5 {
-		ext = ".jpg"
-	}
-
-	destPath := filepath.Join(destDir, "poster"+ext)
-	out, err := os.Create(destPath)
-	if err != nil {
-		return "", fmt.Errorf("create %q: %w", destPath, err)
-	}
-	if _, err := io.Copy(out, resp.Body); err != nil {
-		out.Close()
-		os.Remove(destPath)
-		return "", fmt.Errorf("write %q: %w", destPath, err)
-	}
-	if err := out.Close(); err != nil {
-		return "", err
-	}
-	return destPath, nil
 }

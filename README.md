@@ -1,10 +1,10 @@
 # Mangarium
 
 Mangarium organizes messy manga/comic libraries into a clean, consistent structure: zero-padded
-chapter/volume names, `ComicInfo.xml` metadata written straight into your `.cbz` files, downloaded
-poster art, and junk files cleaned up — all identified automatically via AniList, MangaDex, or
-MangaUpdates. It runs as a single Docker container with a web UI, so you point it at your library
-volume and drive everything from the browser.
+chapter/volume names, `ComicInfo.xml` metadata written straight into your `.cbz` files, and junk
+files cleaned up — all identified automatically via AniList, MangaDex, or MangaUpdates. It runs as
+a single Docker container with a web UI, so you point it at your library volume and drive
+everything from the browser.
 
 ## What it does
 
@@ -22,7 +22,6 @@ Mangarium turns it into this:
 
 ```
 Dragon Ball {AniList-223}/
-├── poster.jpg
 ├── Chapter 045.cbz
 ├── Volume 01/
 │   ├── Chapter 001.cbz
@@ -39,9 +38,13 @@ Along the way it:
   is a whole volume, without wrapping it in a redundant folder.
 - **Writes `ComicInfo.xml` into every `.cbz`**, merging any metadata already in the file with
   freshly-fetched provider data (provider data wins on conflicts, nothing else is discarded).
-- **Downloads the poster** into the series folder.
 - **Deletes junk** — `Thumbs.db`, `.DS_Store`, `__MACOSX/`, `desktop.ini`, etc. — wherever it finds
   it, including inside archives.
+
+Mangarium doesn't download a poster/cover image into the folder — reader apps like Kavita can
+mistake a loose image file sitting next to the volume folders for its own separate series, so it's
+left out entirely (and any `poster.*` a previous version wrote is deleted automatically the next
+time you organize that folder).
 
 ## Tagging a series
 
@@ -55,7 +58,7 @@ Add `{Provider-ID}` to the end of a folder's name to tell Mangarium which series
 
 Find the ID in the series' URL on that site (for MangaDex, the UUID right after `/title/`; for
 AniList, the number right after `/manga/`). No tag? Mangarium still renames/groups files by
-filename alone, it just can't fetch metadata or a poster.
+filename alone, it just can't fetch metadata.
 
 ## Running it
 
@@ -116,14 +119,24 @@ All configuration is via environment variables:
 | `MANGARIUM_WORKERS` | `2` | Number of folders organized concurrently |
 | `MANGARIUM_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, or `error` |
 | `PUID` / `PGID` | `1000` / `1000` | User/group Mangarium runs as inside the container — match whoever owns your library on the host |
+| `ADMIN_USERNAME` / `ADMIN_PASSWORD` | unset | If both are set, the web UI requires signing in with these credentials. If either is unset, there's no login and the UI is open to anyone who can reach it — fine on a trusted LAN, not if it's exposed further. |
 
 ### Using the web UI
 
 1. **Library** tab — browse into your library (double-click or click a folder name to open it,
-   breadcrumbs to go back), check the boxes next to whichever series folders you want organized
+   breadcrumbs to go back). Files are listed alongside folders for visibility, but only folders can
+   be checked/organized. Check the boxes next to whichever series folders you want organized
    (across as many subfolders as you like — selection persists while you navigate), then hit
-   **Organize**.
-2. **Tasks** tab — every queued/running/finished job, live progress, and an expandable log per
+   **Organize**. A folder already shows a ✓ next to its name once it's been organized and nothing's
+   touched its contents since — the badge disappears again if you drop in a new chapter or
+   otherwise change the folder outside Mangarium.
+2. **Tagging** — an untagged folder shows a **+ Add tag** button that opens a search dialog instead
+   of making you copy an ID by hand: it defaults to MangaDex (switchable) and searches using the
+   folder's own name, showing full titles and cover art so you can pick the right match, or type a
+   different query if the folder name doesn't match well. A tagged folder shows its `{Provider-ID}`
+   as a badge (click it to open the series on that provider) with a **✕** next to it to remove the
+   tag — no OS/file access needed for either direction.
+3. **Tasks** tab — every queued/running/finished job, live progress, and an expandable log per
    task. **Cancel** stops a task: if it hasn't started yet, it's cancelled immediately; if it's
    mid-run, Mangarium always finishes the chapter/volume it's currently rewriting before stopping
    — it never leaves a half-unzipped archive — but chapters it hasn't reached yet stay as they
@@ -176,10 +189,12 @@ internal/
   providers/            AniList, MangaDex, MangaUpdates clients behind one Provider interface
   comicinfo/            reads/writes/merges ComicInfo.xml inside a .cbz (rebuild-and-replace)
   organizer/            the actual filesystem work: rename, group into volumes, inject
-                         ComicInfo, download poster, delete junk; cancellable between files
-  store/                SQLite persistence for tasks, logs, and a provider-lookup cache
+                         ComicInfo, delete junk; cancellable between files
+  store/                SQLite persistence for tasks, logs, a provider-lookup cache, and a
+                         signature of each folder's contents as of its last successful organize
   task/                 background worker pool on top of store + organizer, with cancellation
-  api/                  REST API (browse/tasks/cancel) consumed by the frontend
+  auth/                 optional cookie-session login gated by ADMIN_USERNAME/ADMIN_PASSWORD
+  api/                  REST API (browse/tag/untag/search/tasks/auth) consumed by the frontend
   server/               wires the API and the embedded frontend into one http.Handler
 web/                   React + Vite + TypeScript frontend (dark theme); embed.go embeds web/dist
 ```

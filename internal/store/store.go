@@ -54,6 +54,14 @@ CREATE TABLE IF NOT EXISTS config (
 	key   TEXT PRIMARY KEY,
 	value TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS organized_folders (
+	folder_path  TEXT PRIMARY KEY,
+	file_count   INTEGER NOT NULL,
+	total_size   INTEGER NOT NULL,
+	max_mod_time TEXT NOT NULL,
+	organized_at TEXT NOT NULL
+);
 `
 
 const timeFormat = time.RFC3339Nano
@@ -336,6 +344,52 @@ func (s *Store) SetConfig(key, value string) error {
 	_, err := s.db.Exec(`INSERT INTO config (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, key, value)
 	if err != nil {
 		return fmt.Errorf("store: set config %q: %w", key, err)
+	}
+	return nil
+}
+
+// SaveOrganizedSignature records folderPath's contents signature right
+// after a successful organize run, so the library view can show it as
+// already organized until something changes the folder from outside
+// Mangarium.
+func (s *Store) SaveOrganizedSignature(folderPath string, sig model.FolderSignature) error {
+	_, err := s.db.Exec(`
+		INSERT INTO organized_folders (folder_path, file_count, total_size, max_mod_time, organized_at) VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT(folder_path) DO UPDATE SET file_count = excluded.file_count, total_size = excluded.total_size, max_mod_time = excluded.max_mod_time, organized_at = excluded.organized_at
+	`, folderPath, sig.FileCount, sig.TotalSize, sig.MaxModTime.Format(timeFormat), time.Now().UTC().Format(timeFormat))
+	if err != nil {
+		return fmt.Errorf("store: save organized signature for %q: %w", folderPath, err)
+	}
+	return nil
+}
+
+// GetOrganizedSignature returns the signature recorded the last time
+// folderPath was successfully organized, or (nil, nil) if it never was (or
+// the record was since cleared).
+func (s *Store) GetOrganizedSignature(folderPath string) (*model.FolderSignature, error) {
+	var sig model.FolderSignature
+	var maxModTime string
+	err := s.db.QueryRow(`SELECT file_count, total_size, max_mod_time FROM organized_folders WHERE folder_path = ?`, folderPath).
+		Scan(&sig.FileCount, &sig.TotalSize, &maxModTime)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("store: get organized signature for %q: %w", folderPath, err)
+	}
+	sig.MaxModTime, _ = time.Parse(timeFormat, maxModTime)
+	return &sig, nil
+}
+
+// DeleteOrganizedSignature clears any recorded organize state for
+// folderPath. Called when its current contents no longer match the
+// recorded signature, so a folder touched from outside Mangarium doesn't
+// keep paying the walk cost every browse comparing against data that'll
+// never match again.
+func (s *Store) DeleteOrganizedSignature(folderPath string) error {
+	_, err := s.db.Exec(`DELETE FROM organized_folders WHERE folder_path = ?`, folderPath)
+	if err != nil {
+		return fmt.Errorf("store: delete organized signature for %q: %w", folderPath, err)
 	}
 	return nil
 }

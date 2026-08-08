@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Coolknight/Mangarium/internal/api"
+	"github.com/Coolknight/Mangarium/internal/auth"
 	"github.com/Coolknight/Mangarium/internal/providers"
 	"github.com/Coolknight/Mangarium/internal/task"
 	"github.com/Coolknight/Mangarium/web"
@@ -20,11 +21,13 @@ import (
 // embedded frontend for everything else with an SPA fallback to
 // index.html so a hard refresh on a client-side route still works. version
 // is surfaced via the API (see internal/api) so it's easy to confirm which
-// build is actually running.
-func New(tasks *task.Manager, reg *providers.Registry, libraryRoot, version string) (http.Handler, error) {
+// build is actually running. The embedded frontend itself is never
+// auth-gated (it's just the static app shell); the SPA shows a login
+// screen on its own once its first API call comes back 401.
+func New(tasks *task.Manager, reg *providers.Registry, authSvc *auth.Auth, libraryRoot, version string) (http.Handler, error) {
 	mux := http.NewServeMux()
 
-	api.New(tasks, reg, libraryRoot, version).Register(mux)
+	api.New(tasks, reg, authSvc, libraryRoot, version).Register(mux)
 
 	dist, err := web.DistFS()
 	if err != nil {
