@@ -130,8 +130,13 @@ func TestMangaDexFetchSeries(t *testing.T) {
 		}}`))
 	})
 	mux.HandleFunc("/manga/a1c7c817-4e59-43b7-9365-09675a149a6f/aggregate", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("includeUnavailable") != "1" {
+			t.Error("expected includeUnavailable=1 on the aggregate request, so chapters MangaDex has no pages for still contribute their volume number")
+		}
+		// Chapter 4 is flagged isUnavailable and should still land in
+		// ChapterVolumes - that's the whole point of includeUnavailable=1.
 		w.Write([]byte(`{"volumes":{
-			"1":{"chapters":{"1":{},"2":{}}},
+			"1":{"chapters":{"1":{},"2":{},"4":{"isUnavailable":true}}},
 			"2":{"chapters":{"3":{}}},
 			"none":{"chapters":{"1000":{}}}
 		}}`))
@@ -156,8 +161,8 @@ func TestMangaDexFetchSeries(t *testing.T) {
 	if md.TotalVolumes != 2 {
 		t.Errorf("TotalVolumes = %d, want 2 (excluding 'none' bucket)", md.TotalVolumes)
 	}
-	if md.TotalChapters != 4 {
-		t.Errorf("TotalChapters = %d, want 4 (2+1+1 across all buckets)", md.TotalChapters)
+	if md.TotalChapters != 5 {
+		t.Errorf("TotalChapters = %d, want 5 (3+1+1 across all buckets)", md.TotalChapters)
 	}
 	wantCover := "https://uploads.mangadex.org/covers/a1c7c817-4e59-43b7-9365-09675a149a6f/cover.png"
 	if md.CoverImageURL != wantCover {
@@ -167,7 +172,7 @@ func TestMangaDexFetchSeries(t *testing.T) {
 		t.Errorf("Status = %q, want ongoing", md.Status)
 	}
 
-	wantChapterVolumes := map[string]string{"1": "1", "2": "1", "3": "2"}
+	wantChapterVolumes := map[string]string{"1": "1", "2": "1", "3": "2", "4": "1"}
 	if len(md.ChapterVolumes) != len(wantChapterVolumes) {
 		t.Fatalf("ChapterVolumes = %+v, want %+v", md.ChapterVolumes, wantChapterVolumes)
 	}

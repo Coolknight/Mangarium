@@ -2,9 +2,15 @@
 
 Mangarium organizes messy manga/comic libraries into a clean, consistent structure: zero-padded
 chapter/volume names, `ComicInfo.xml` metadata written straight into your `.cbz` files, and junk
-files cleaned up — all identified automatically via AniList, MangaDex, or MangaUpdates. It runs as
-a single Docker container with a web UI, so you point it at your library volume and drive
-everything from the browser.
+files cleaned up — all identified automatically via [AniList](https://anilist.co),
+[MangaDex](https://mangadex.org), or [MangaUpdates](https://www.mangaupdates.com). It runs as a
+single Docker container with a web UI, so you point it at your library volume and drive everything
+from the browser.
+
+None of this would be possible without those three sites offering free, public APIs for exactly
+this kind of thing. If Mangarium saves you some time, consider paying them a visit, browsing a
+series, or supporting them directly — they're doing the actual work of cataloguing this stuff and
+they deserve the traffic.
 
 ## What it does
 
@@ -56,8 +62,9 @@ Add `{Provider-ID}` to the end of a folder's name to tell Mangarium which series
 | [MangaDex](https://mangadex.org) | `{MangaDex-<uuid>}` | UUID | `One Piece {MangaDex-a1c7c817-4e59-43b7-9365-09675a149a6f}` |
 | [MangaUpdates](https://www.mangaupdates.com) | `{MangaUpdates-<id>}` | large integer (or the base36 slug from its URL) | `Naruto {MangaUpdates-17360452316}` |
 
-Find the ID in the series' URL on that site (for MangaDex, the UUID right after `/title/`; for
-AniList, the number right after `/manga/`). No tag? Mangarium still renames/groups files by
+Find the ID in the series' URL on that site (for [MangaDex](https://mangadex.org), the UUID right
+after `/title/`; for [AniList](https://anilist.co), the number right after `/manga/`). No tag?
+Mangarium still renames/groups files by
 filename alone, it just can't fetch metadata.
 
 ## Running it
@@ -131,9 +138,10 @@ All configuration is via environment variables:
    touched its contents since — the badge disappears again if you drop in a new chapter or
    otherwise change the folder outside Mangarium.
 2. **Tagging** — an untagged folder shows a **+ Add tag** button that opens a search dialog instead
-   of making you copy an ID by hand: it defaults to MangaDex (switchable) and searches using the
-   folder's own name, showing full titles and cover art so you can pick the right match, or type a
-   different query if the folder name doesn't match well. A tagged folder shows its `{Provider-ID}`
+   of making you copy an ID by hand: it defaults to [MangaDex](https://mangadex.org) (switchable)
+   and searches using the folder's own name, showing full titles and cover art so you can pick the
+   right match, or type a different query if the folder name doesn't match well. A tagged folder
+   shows its `{Provider-ID}`
    as a badge (click it to open the series on that provider) with a **✕** next to it to remove the
    tag — no OS/file access needed for either direction.
 3. **Tasks** tab — every queued/running/finished job, live progress, and an expandable log per
@@ -171,9 +179,10 @@ cd web && npm install && npm run dev   # UI on :5173, proxies /api to :8080
 - `.github/workflows/ci.yml` runs on every push/PR: Go vet+test, frontend lint+build, and a
   Docker build (no push) — sanity-checks a PR before merge.
 - `.github/workflows/docker-publish.yml` builds the multi-arch image and pushes it to Docker Hub
-  on every push to `main` (tagged `latest` + short commit sha) and on version tags like `v1.2.3`
-  (tagged `1.2.3`, `1.2`, and `1`). It needs two repository secrets under **Settings → Secrets and
-  variables → Actions**:
+  only when you push a version tag like `v1.2.3` (tagged `1.2.3`, `1.2`, `1`, and `latest`) — plain
+  pushes to `main` are validated by `ci.yml` above but don't publish anything, so day-to-day
+  commits don't ship an image. Cut a tag when you actually want a release out. It needs two
+  repository secrets under **Settings → Secrets and variables → Actions**:
   - `DOCKERHUB_USERNAME` — your Docker Hub username
   - `DOCKERHUB_TOKEN` — a Docker Hub access token (**Account Settings → Security → New Access
     Token**), not your account password
@@ -205,7 +214,7 @@ web/                   React + Vite + TypeScript frontend (dark theme); embed.go
   Mangarium doesn't inject `ComicInfo.xml` into them — there's no actively maintained free RAR
   encoder to safely rewrite them with. Convert them to `.cbz` with an external tool first if you
   want metadata written in.
-- Chapter/volume totals come from the provider when available; AniList in particular only reports
+- Chapter/volume totals come from the provider when available; [AniList](https://anilist.co) in particular only reports
   them once a series is marked `FINISHED`, so ongoing series fall back to the highest
   chapter/volume number Mangarium actually finds on disk for zero-padding width.
 
