@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { DirEntry, ProviderName } from '../types'
 import { ApiError, browse, createTasks, tagFolder, untagFolder } from '../api'
-import { providerUrl } from '../format'
+import { baseName, providerUrl } from '../format'
 import { AddTagDialog } from './AddTagDialog'
 
 interface Props {
@@ -84,12 +84,18 @@ export function Library({ onOrganizeStarted }: Props) {
     })
   }
 
-  async function handleOrganize() {
-    if (selected.size === 0) return
+  // Root itself is the whole library, not a series folder - never a valid
+  // organize target - so this only ever allows folders actually browsed
+  // into. `root` and `path` both start out empty before the first load
+  // resolves, hence the extra checks beyond a plain path !== root.
+  const canOrganizeCurrent = Boolean(root) && Boolean(path) && path !== root
+
+  async function organizeFolders(paths: string[], onQueued?: () => void) {
+    if (paths.length === 0) return
     setSubmitting(true)
     try {
-      const { tasks, failures } = await createTasks([...selected])
-      setSelected(new Set())
+      const { tasks, failures } = await createTasks(paths)
+      onQueued?.()
       if (failures.length > 0) {
         setError(`${tasks.length} folder(s) queued, but ${failures.length} failed: ${failures[0].error}`)
       }
@@ -99,6 +105,14 @@ export function Library({ onOrganizeStarted }: Props) {
     } finally {
       setSubmitting(false)
     }
+  }
+
+  function handleOrganizeSelected() {
+    organizeFolders([...selected], () => setSelected(new Set()))
+  }
+
+  function handleOrganizeCurrent() {
+    organizeFolders([path])
   }
 
   async function handleAddTag(provider: ProviderName, id: string) {
@@ -223,9 +237,16 @@ export function Library({ onOrganizeStarted }: Props) {
         <span className="task-muted">
           {selected.size} folder{selected.size === 1 ? '' : 's'} selected
         </span>
-        <button className="btn btn-primary" disabled={selected.size === 0 || submitting} onClick={handleOrganize}>
-          {submitting ? 'Queuing…' : `Organize ${selected.size > 0 ? selected.size : ''}`.trim()}
-        </button>
+        <div className="library-footer-actions">
+          {canOrganizeCurrent && (
+            <button className="btn btn-ghost" disabled={submitting} onClick={handleOrganizeCurrent} title={path}>
+              Organize "{baseName(path)}"
+            </button>
+          )}
+          <button className="btn btn-primary" disabled={selected.size === 0 || submitting} onClick={handleOrganizeSelected}>
+            {submitting ? 'Queuing…' : `Organize ${selected.size > 0 ? selected.size : ''}`.trim()}
+          </button>
+        </div>
       </div>
 
       {taggingEntry && (
