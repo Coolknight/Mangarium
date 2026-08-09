@@ -6,6 +6,7 @@ const STYLES: Record<TaskStatus, { label: string; color: string; bg: string; pul
   cancelling: { label: 'Cancelling', color: 'var(--amber)', bg: 'var(--amber-bg)', pulse: true },
   cancelled: { label: 'Cancelled', color: 'var(--amber)', bg: 'var(--amber-bg)' },
   completed: { label: 'Completed', color: 'var(--green)', bg: 'var(--green-bg)' },
+  completed_with_warnings: { label: 'Warning', color: 'var(--amber)', bg: 'var(--amber-bg)' },
   failed: { label: 'Failed', color: 'var(--red)', bg: 'var(--red-bg)' },
 }
 

@@ -221,6 +221,55 @@ func (s *Store) ResetRunningTasksToPending() error {
 	return nil
 }
 
+// DeleteTask removes a single task and its log lines. Callers are
+// responsible for only calling this on a task that isn't still
+// pending/running/cancelling - see task.Manager.Delete's guard.
+func (s *Store) DeleteTask(id string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("store: begin delete task tx: %w", err)
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.Exec(`DELETE FROM task_logs WHERE task_id = ?`, id); err != nil {
+		return fmt.Errorf("store: delete logs for task %s: %w", id, err)
+	}
+	if _, err := tx.Exec(`DELETE FROM tasks WHERE id = ?`, id); err != nil {
+		return fmt.Errorf("store: delete task %s: %w", id, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("store: commit delete task %s: %w", id, err)
+	}
+	return nil
+}
+
+// DeleteFinishedTasks removes every task that isn't pending, running, or
+// cancelling (and their log lines), returning how many task rows were
+// removed. Backs the "clear finished" bulk action in the UI.
+func (s *Store) DeleteFinishedTasks() (int64, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, fmt.Errorf("store: begin delete finished tasks tx: %w", err)
+	}
+	defer tx.Rollback()
+
+	const activeFilter = `status NOT IN (?, ?, ?)`
+	activeArgs := []any{string(model.TaskPending), string(model.TaskRunning), string(model.TaskCancelling)}
+
+	if _, err := tx.Exec(`DELETE FROM task_logs WHERE task_id IN (SELECT id FROM tasks WHERE `+activeFilter+`)`, activeArgs...); err != nil {
+		return 0, fmt.Errorf("store: delete logs for finished tasks: %w", err)
+	}
+	res, err := tx.Exec(`DELETE FROM tasks WHERE `+activeFilter, activeArgs...)
+	if err != nil {
+		return 0, fmt.Errorf("store: delete finished tasks: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("store: commit delete finished tasks: %w", err)
+	}
+	return n, nil
+}
+
 type rowScanner interface {
 	Scan(dest ...any) error
 }

@@ -39,6 +39,7 @@ export type TaskStatus =
   | 'cancelling'
   | 'cancelled'
   | 'completed'
+  | 'completed_with_warnings'
   | 'failed'
 
 export interface Task {
