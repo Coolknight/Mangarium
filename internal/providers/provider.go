@@ -1,5 +1,6 @@
 // Package providers fetches normalized series metadata from external
-// catalogs (AniList, MangaDex, MangaUpdates) given the ID parsed out of a
+// catalogs (AniList, MangaDex, MangaUpdates for manga; Comic Vine and
+// Metron for Western comics/graphic novels) given the ID parsed out of a
 // folder's "{Provider-ID}" tag.
 package providers
 
@@ -29,9 +30,12 @@ type Registry struct {
 	providers map[model.ProviderName]Provider
 }
 
-// NewRegistry builds a registry with the default HTTP-backed providers,
-// all sharing one *http.Client (with a sane timeout) and its own rate
-// limiter tuned to that provider's documented limits.
+// NewRegistry builds a registry with the providers that need no
+// credentials, all sharing one *http.Client (with a sane timeout) and its
+// own rate limiter tuned to that provider's documented limits. Comic Vine
+// and Metron aren't registered here since both require credentials that
+// aren't always configured - see cmd/mangarium, which calls Register
+// itself for those two only when their env vars are set.
 func NewRegistry(httpClient *http.Client) *Registry {
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: 20 * time.Second}
@@ -45,6 +49,20 @@ func NewRegistry(httpClient *http.Client) *Registry {
 
 func (r *Registry) Register(p Provider) {
 	r.providers[p.Name()] = p
+}
+
+// Names returns every currently-registered provider, in the same order as
+// model.AllProviders. The frontend uses this (via GET /api/config) to only
+// offer providers that are actually usable - AniList/MangaDex/MangaUpdates
+// always appear here; Comic Vine/Metron only do once configured.
+func (r *Registry) Names() []model.ProviderName {
+	names := make([]model.ProviderName, 0, len(r.providers))
+	for _, name := range model.AllProviders {
+		if _, ok := r.providers[name]; ok {
+			names = append(names, name)
+		}
+	}
+	return names
 }
 
 func (r *Registry) Get(name model.ProviderName) (Provider, error) {
