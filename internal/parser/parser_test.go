@@ -15,6 +15,8 @@ func TestParseFolderTag(t *testing.T) {
 		{"Dragon Ball {AniList-223}", &model.SeriesRef{Provider: model.ProviderAniList, ID: "223"}, "Dragon Ball"},
 		{"One Piece {mangadex-a1c93729-fc5e-4e70-89a0-fbe1a0e3e2f2}", &model.SeriesRef{Provider: model.ProviderMangaDex, ID: "a1c93729-fc5e-4e70-89a0-fbe1a0e3e2f2"}, "One Piece"},
 		{"Berserk {MangaUpdates-3}", &model.SeriesRef{Provider: model.ProviderMangaUpdates, ID: "3"}, "Berserk"},
+		{"Batman {ComicVine-4050-1234}", &model.SeriesRef{Provider: model.ProviderComicVine, ID: "4050-1234"}, "Batman"},
+		{"Saga {Metron-1234}", &model.SeriesRef{Provider: model.ProviderMetron, ID: "1234"}, "Saga"},
 		{"Naruto", nil, "Naruto"},
 	}
 	for _, c := range cases {

@@ -1,13 +1,21 @@
 import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
 import type { ProviderName, SearchResult } from '../types'
-import { ApiError, searchProvider } from '../api'
+import { ApiError, getConfig, searchProvider } from '../api'
 
 const PROVIDER_LABELS: Record<ProviderName, string> = {
   AniList: 'AniList',
   MangaDex: 'MangaDex',
   MangaUpdates: 'MangaUpdates',
+  ComicVine: 'Comic Vine',
+  Metron: 'Metron',
 }
+
+// Comic Vine and Metron both need credentials configured server-side
+// (COMICVINE_API_KEY, METRON_USERNAME/METRON_PASSWORD) - default to the
+// three that always work until /api/config says otherwise, so the
+// dropdown never offers a provider that's guaranteed to fail.
+const ALWAYS_AVAILABLE: ProviderName[] = ['AniList', 'MangaDex', 'MangaUpdates']
 
 interface Props {
   folderName: string
@@ -32,12 +40,19 @@ function defaultQuery(folderName: string): string {
  */
 export function AddTagDialog({ folderName, onSubmit, onDismiss }: Props) {
   const [provider, setProvider] = useState<ProviderName>('MangaDex')
+  const [availableProviders, setAvailableProviders] = useState<ProviderName[]>(ALWAYS_AVAILABLE)
   const [query, setQuery] = useState(() => defaultQuery(folderName))
   const [results, setResults] = useState<SearchResult[] | null>(null)
   const [searching, setSearching] = useState(false)
   const [searchError, setSearchError] = useState<string | null>(null)
   const [taggingID, setTaggingID] = useState<string | null>(null)
   const [tagError, setTagError] = useState<string | null>(null)
+
+  useEffect(() => {
+    getConfig()
+      .then((c) => setAvailableProviders(c.providers))
+      .catch(() => { })
+  }, [])
 
   async function runSearch(p: ProviderName, q: string) {
     const trimmed = q.trim()
@@ -94,7 +109,7 @@ export function AddTagDialog({ folderName, onSubmit, onDismiss }: Props) {
 
         <form className="search-bar" onSubmit={handleSearchSubmit}>
           <select value={provider} onChange={(e) => handleProviderChange(e.target.value as ProviderName)}>
-            {(Object.keys(PROVIDER_LABELS) as ProviderName[]).map((p) => (
+            {availableProviders.map((p) => (
               <option key={p} value={p}>
                 {PROVIDER_LABELS[p]}
               </option>

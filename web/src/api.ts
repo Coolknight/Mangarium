@@ -46,7 +46,7 @@ export function browse(path: string): Promise<BrowseResponse> {
   return request(`/api/browse${qs}`)
 }
 
-export function getConfig(): Promise<{ libraryRoot: string; version: string }> {
+export function getConfig(): Promise<{ libraryRoot: string; version: string; providers: ProviderName[] }> {
   return request('/api/config')
 }
 

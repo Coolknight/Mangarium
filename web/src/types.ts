@@ -2,7 +2,7 @@
 // internal/scanner). Keep these in sync with the Go structs by hand — this
 // project doesn't generate types from Go, since the surface is small.
 
-export type ProviderName = 'AniList' | 'MangaDex' | 'MangaUpdates'
+export type ProviderName = 'AniList' | 'MangaDex' | 'MangaUpdates' | 'ComicVine' | 'Metron'
 
 export interface SeriesRef {
   provider: ProviderName

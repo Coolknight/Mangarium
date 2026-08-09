@@ -124,7 +124,15 @@ func (h *Handler) handleHealth(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleGetConfig(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]string{"libraryRoot": h.libraryRoot, "version": h.version})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"libraryRoot": h.libraryRoot,
+		"version":     h.version,
+		// Only the providers actually registered - AniList/MangaDex/
+		// MangaUpdates always are; ComicVine/Metron only if their
+		// credentials were configured - so the frontend never offers a
+		// provider that would just fail on every request.
+		"providers": h.providers.Names(),
+	})
 }
 
 // resolvePath maps a client-supplied path (normally one Mangarium itself
@@ -215,9 +223,7 @@ func (h *Handler) handleTagFolder(w http.ResponseWriter, r *http.Request) {
 	}
 
 	provider := model.ProviderName(req.Provider)
-	switch provider {
-	case model.ProviderAniList, model.ProviderMangaDex, model.ProviderMangaUpdates:
-	default:
+	if _, err := h.providers.Get(provider); err != nil {
 		writeError(w, http.StatusBadRequest, fmt.Errorf("unknown provider %q", req.Provider))
 		return
 	}

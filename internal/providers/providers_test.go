@@ -375,4 +375,237 @@ func TestRegistryFetch(t *testing.T) {
 	if _, err := r.Get("NotAProvider"); err == nil {
 		t.Error("expected error for unknown provider")
 	}
+	// Comic Vine and Metron both need credentials NewRegistry doesn't
+	// have - registering them is cmd/mangarium's job, conditional on
+	// their env vars actually being set.
+	if _, err := r.Get(model.ProviderComicVine); err == nil {
+		t.Error("expected ComicVine to not be registered by NewRegistry alone")
+	}
+	if _, err := r.Get(model.ProviderMetron); err == nil {
+		t.Error("expected Metron to not be registered by NewRegistry alone")
+	}
+}
+
+func TestRegistryNames(t *testing.T) {
+	r := NewRegistry(nil)
+	want := []model.ProviderName{model.ProviderAniList, model.ProviderMangaDex, model.ProviderMangaUpdates}
+	got := r.Names()
+	if len(got) != len(want) {
+		t.Fatalf("Names() = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("Names()[%d] = %q, want %q", i, got[i], want[i])
+		}
+	}
+
+	r.Register(NewComicVine("key", nil))
+	got = r.Names()
+	if len(got) != 4 || got[3] != model.ProviderComicVine {
+		t.Errorf("Names() after registering ComicVine = %v, want it appended in AllProviders order", got)
+	}
+}
+
+func TestComicVineFetchSeries(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/volume/4050-1234/", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("api_key") != "test-key" {
+			t.Errorf("expected api_key=test-key, got %q", r.URL.Query().Get("api_key"))
+		}
+		w.Write([]byte(`{"status_code":1,"results":{
+			"name":"Batman",
+			"description":"<p>The Dark Knight.</p>",
+			"start_year":"1940",
+			"count_of_issues":900,
+			"image":{"medium_url":"https://example.com/batman.jpg"},
+			"site_detail_url":"https://comicvine.gamespot.com/batman/4050-1234/",
+			"publisher":{"name":"DC Comics"}
+		}}`))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	old := comicVineBase
+	comicVineBase = srv.URL
+	defer func() { comicVineBase = old }()
+
+	p := NewComicVine("test-key", srv.Client())
+	p.limiter = newRateLimiter(1_000_000)
+
+	md, err := p.FetchSeries(context.Background(), "4050-1234")
+	if err != nil {
+		t.Fatalf("FetchSeries: %v", err)
+	}
+	if md.Title != "Batman" {
+		t.Errorf("Title = %q, want Batman", md.Title)
+	}
+	if md.TotalChapters != 900 {
+		t.Errorf("TotalChapters = %d, want 900", md.TotalChapters)
+	}
+	if md.Publisher != "DC Comics" {
+		t.Errorf("Publisher = %q, want DC Comics", md.Publisher)
+	}
+	if md.Year != 1940 {
+		t.Errorf("Year = %d, want 1940", md.Year)
+	}
+	if md.Summary != "The Dark Knight." {
+		t.Errorf("Summary = %q, want stripped HTML", md.Summary)
+	}
+	if md.CoverImageURL != "https://example.com/batman.jpg" {
+		t.Errorf("CoverImageURL = %q", md.CoverImageURL)
+	}
+	if md.ChapterVolumes != nil {
+		t.Error("ChapterVolumes should stay nil - Comic Vine has no manga-style volume mapping")
+	}
+}
+
+func TestComicVineRejectsInvalidID(t *testing.T) {
+	p := NewComicVine("test-key", http.DefaultClient)
+	if _, err := p.FetchSeries(context.Background(), "not-a-volume-id"); err == nil {
+		t.Error("expected an error for an id that isn't a Comic Vine volume id")
+	}
+}
+
+func TestComicVineRequiresAPIKey(t *testing.T) {
+	p := NewComicVine("", http.DefaultClient)
+	if _, err := p.FetchSeries(context.Background(), "4050-1234"); err == nil {
+		t.Error("expected an error when no API key is configured")
+	}
+	if _, err := p.Search(context.Background(), "batman"); err == nil {
+		t.Error("expected an error when no API key is configured")
+	}
+}
+
+func TestComicVineSearch(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/search/", func(w http.ResponseWriter, r *http.Request) {
+		if got := r.URL.Query().Get("query"); got != "Batman" {
+			t.Errorf("query = %q, want Batman", got)
+		}
+		w.Write([]byte(`{"status_code":1,"results":[
+			{"api_detail_url":"https://comicvine.gamespot.com/api/volume/4050-1234/","name":"Batman","start_year":"1940","image":{"medium_url":"https://example.com/batman.jpg"}}
+		]}`))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	old := comicVineBase
+	comicVineBase = srv.URL
+	defer func() { comicVineBase = old }()
+
+	p := NewComicVine("test-key", srv.Client())
+	p.limiter = newRateLimiter(1_000_000)
+
+	results, err := p.Search(context.Background(), "Batman")
+	if err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+	if len(results) != 1 {
+		t.Fatalf("got %d results, want 1", len(results))
+	}
+	if results[0].Ref.ID != "4050-1234" {
+		t.Errorf("Ref.ID = %q, want the id extracted from api_detail_url", results[0].Ref.ID)
+	}
+	if results[0].Ref.Provider != model.ProviderComicVine {
+		t.Errorf("Ref.Provider = %q, want ComicVine", results[0].Ref.Provider)
+	}
+}
+
+func TestMetronFetchSeries(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/series/1234/", func(w http.ResponseWriter, r *http.Request) {
+		user, pass, ok := r.BasicAuth()
+		if !ok || user != "testuser" || pass != "testpass" {
+			t.Errorf("expected basic auth testuser/testpass, got ok=%v user=%q pass=%q", ok, user, pass)
+		}
+		w.Write([]byte(`{
+			"name":"Saga",
+			"year_began":2012,
+			"issue_count":66,
+			"desc":"A sprawling space opera.",
+			"status":"Ongoing",
+			"publisher":{"name":"Image Comics"},
+			"genres":[{"name":"Science Fiction"},{"name":"Fantasy"}],
+			"resource_url":"https://metron.cloud/series/saga-2012/"
+		}`))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	old := metronBase
+	metronBase = srv.URL
+	defer func() { metronBase = old }()
+
+	p := NewMetron("testuser", "testpass", srv.Client())
+	p.limiter = newRateLimiter(1_000_000)
+
+	md, err := p.FetchSeries(context.Background(), "1234")
+	if err != nil {
+		t.Fatalf("FetchSeries: %v", err)
+	}
+	if md.Title != "Saga" {
+		t.Errorf("Title = %q, want Saga", md.Title)
+	}
+	if md.TotalChapters != 66 {
+		t.Errorf("TotalChapters = %d, want 66", md.TotalChapters)
+	}
+	if md.Status != model.StatusOngoing {
+		t.Errorf("Status = %q, want ongoing", md.Status)
+	}
+	if md.Publisher != "Image Comics" {
+		t.Errorf("Publisher = %q, want Image Comics", md.Publisher)
+	}
+	wantGenres := []string{"Science Fiction", "Fantasy"}
+	if len(md.Genres) != len(wantGenres) || md.Genres[0] != wantGenres[0] || md.Genres[1] != wantGenres[1] {
+		t.Errorf("Genres = %v, want %v", md.Genres, wantGenres)
+	}
+	if md.ChapterVolumes != nil {
+		t.Error("ChapterVolumes should stay nil - Metron has no manga-style volume mapping")
+	}
+}
+
+func TestMetronRequiresCredentials(t *testing.T) {
+	p := NewMetron("", "", http.DefaultClient)
+	if _, err := p.FetchSeries(context.Background(), "1234"); err == nil {
+		t.Error("expected an error when no credentials are configured")
+	}
+	if _, err := p.Search(context.Background(), "saga"); err == nil {
+		t.Error("expected an error when no credentials are configured")
+	}
+}
+
+func TestMetronSearch(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/series/", func(w http.ResponseWriter, r *http.Request) {
+		if got := r.URL.Query().Get("name"); got != "Saga" {
+			t.Errorf("name = %q, want Saga", got)
+		}
+		w.Write([]byte(`{"count":1,"results":[{"id":1234,"series":"Saga","year_began":2012}]}`))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	old := metronBase
+	metronBase = srv.URL
+	defer func() { metronBase = old }()
+
+	p := NewMetron("testuser", "testpass", srv.Client())
+	p.limiter = newRateLimiter(1_000_000)
+
+	results, err := p.Search(context.Background(), "Saga")
+	if err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+	if len(results) != 1 {
+		t.Fatalf("got %d results, want 1", len(results))
+	}
+	if results[0].Ref.ID != "1234" {
+		t.Errorf("Ref.ID = %q, want 1234", results[0].Ref.ID)
+	}
+	if results[0].Title != "Saga" {
+		t.Errorf("Title = %q, want Saga", results[0].Title)
+	}
+	if results[0].Year != 2012 {
+		t.Errorf("Year = %d, want 2012", results[0].Year)
+	}
 }

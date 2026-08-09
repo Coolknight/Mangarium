@@ -12,10 +12,17 @@ const (
 	ProviderAniList      ProviderName = "AniList"
 	ProviderMangaDex     ProviderName = "MangaDex"
 	ProviderMangaUpdates ProviderName = "MangaUpdates"
+	// ProviderComicVine and ProviderMetron cover Western comics/graphic
+	// novels, which the manga-focused providers above don't catalog. Both
+	// require credentials (see internal/providers), so unlike the other
+	// three they're only registered - and only show up as available to
+	// the frontend - when their env vars are actually configured.
+	ProviderComicVine ProviderName = "ComicVine"
+	ProviderMetron    ProviderName = "Metron"
 )
 
 // AllProviders lists every supported provider, in lookup priority order.
-var AllProviders = []ProviderName{ProviderAniList, ProviderMangaDex, ProviderMangaUpdates}
+var AllProviders = []ProviderName{ProviderAniList, ProviderMangaDex, ProviderMangaUpdates, ProviderComicVine, ProviderMetron}
 
 // SeriesRef is the "{Provider-ID}" tag parsed out of a folder name, e.g.
 // "Dragon Ball {AniList-223}" -> {Provider: AniList, ID: "223"}.

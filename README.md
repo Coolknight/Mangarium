@@ -3,14 +3,15 @@
 Mangarium organizes messy manga/comic libraries into a clean, consistent structure: zero-padded
 chapter/volume names, `ComicInfo.xml` metadata written straight into your `.cbz` files, and junk
 files cleaned up — all identified automatically via [AniList](https://anilist.co),
-[MangaDex](https://mangadex.org), or [MangaUpdates](https://www.mangaupdates.com). It runs as a
-single Docker container with a web UI, so you point it at your library volume and drive everything
-from the browser.
+[MangaDex](https://mangadex.org), or [MangaUpdates](https://www.mangaupdates.com) for manga, or
+[Comic Vine](https://comicvine.gamespot.com) / [Metron](https://metron.cloud) for Western
+comics/graphic novels. It runs as a single Docker container with a web UI, so you point it at your
+library volume and drive everything from the browser.
 
-None of this would be possible without those three sites offering free, public APIs for exactly
-this kind of thing. If Mangarium saves you some time, consider paying them a visit, browsing a
-series, or supporting them directly — they're doing the actual work of cataloguing this stuff and
-they deserve the traffic.
+None of this would be possible without those sites offering free (or, for Comic Vine/Metron, at
+least accessible with a free account) public APIs for exactly this kind of thing. If Mangarium
+saves you some time, consider paying them a visit, browsing a series, or supporting them directly
+— they're doing the actual work of cataloguing this stuff and they deserve the traffic.
 
 ## What it does
 
@@ -61,11 +62,22 @@ Add `{Provider-ID}` to the end of a folder's name to tell Mangarium which series
 | [AniList](https://anilist.co) | `{AniList-<id>}` | small integer | `Dragon Ball {AniList-30042}` |
 | [MangaDex](https://mangadex.org) | `{MangaDex-<uuid>}` | UUID | `One Piece {MangaDex-a1c7c817-4e59-43b7-9365-09675a149a6f}` |
 | [MangaUpdates](https://www.mangaupdates.com) | `{MangaUpdates-<id>}` | large integer (or the base36 slug from its URL) | `Naruto {MangaUpdates-17360452316}` |
+| [Comic Vine](https://comicvine.gamespot.com) | `{ComicVine-<id>}` | `4050-<number>` | `Batman {ComicVine-4050-1234}` |
+| [Metron](https://metron.cloud) | `{Metron-<id>}` | integer | `Saga {Metron-1234}` |
 
 Find the ID in the series' URL on that site (for [MangaDex](https://mangadex.org), the UUID right
-after `/title/`; for [AniList](https://anilist.co), the number right after `/manga/`). No tag?
-Mangarium still renames/groups files by
-filename alone, it just can't fetch metadata.
+after `/title/`; for [AniList](https://anilist.co), the number right after `/manga/`; for
+[Comic Vine](https://comicvine.gamespot.com), the `4050-...` right after `/volume/`; for
+[Metron](https://metron.cloud), the number right after `/series/`). No tag? Mangarium still
+renames/groups files by filename alone, it just can't fetch metadata.
+
+Comic Vine and Metron need credentials configured before they'll show up as an option in the
+tagging dialog or accept a tag at all - see the `COMICVINE_API_KEY` / `METRON_USERNAME` /
+`METRON_PASSWORD` rows in [Configuration](#configuration). Since Western comics don't have a
+manga-style "chapters grouped into a volume" convention Mangarium can query for, tagging with
+either only fetches title/summary/genre/publisher metadata for `ComicInfo.xml` - individual issues
+still get renamed and zero-padded, but stay ungrouped at the series root unless their own filename
+carries its own volume marker.
 
 ## Running it
 
@@ -127,6 +139,8 @@ All configuration is via environment variables:
 | `MANGARIUM_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, or `error` |
 | `PUID` / `PGID` | `1000` / `1000` | User/group Mangarium runs as inside the container — match whoever owns your library on the host |
 | `ADMIN_USERNAME` / `ADMIN_PASSWORD` | unset | If both are set, the web UI requires signing in with these credentials. If either is unset, there's no login and the UI is open to anyone who can reach it — fine on a trusted LAN, not if it's exposed further. |
+| `COMICVINE_API_KEY` | unset | Enables the [Comic Vine](https://comicvine.gamespot.com) provider for Western comics/graphic novels. Get a free key at comicvine.gamespot.com/api/ (sign in, your key is shown on that page). Left unset, Comic Vine simply doesn't appear as a tagging option. |
+| `METRON_USERNAME` / `METRON_PASSWORD` | unset | Enables the [Metron](https://metron.cloud) provider (community-run, open alternative to Comic Vine). Both must be set - they're a free metron.cloud account's own login, not a separate API key. Left unset, Metron doesn't appear as a tagging option. |
 
 ### Using the web UI
 
@@ -199,7 +213,8 @@ internal/
   model/               shared types (SeriesRef, SeriesMetadata, Task, ParsedFile, ...)
   parser/              folder-tag and filename parsing, trash-file detection
   scanner/              walks the library / a series folder into model types
-  providers/            AniList, MangaDex, MangaUpdates clients behind one Provider interface
+  providers/            AniList, MangaDex, MangaUpdates, Comic Vine, Metron clients behind one
+                        Provider interface
   comicinfo/            reads/writes/merges ComicInfo.xml inside a .cbz (rebuild-and-replace)
   organizer/            the actual filesystem work: rename, group into volumes, inject
                          ComicInfo, delete junk; cancellable between files
@@ -221,6 +236,10 @@ web/                   React + Vite + TypeScript frontend (dark theme); embed.go
 - Chapter/volume totals come from the provider when available; [AniList](https://anilist.co) in particular only reports
   them once a series is marked `FINISHED`, so ongoing series fall back to the highest
   chapter/volume number Mangarium actually finds on disk for zero-padding width.
+- **Comic Vine/Metron give no chapter→volume mapping** (same as MangaUpdates) - unlike MangaDex,
+  neither has an API concept of "these issues are collected into this volume", so tagging a
+  Western comic with either only groups issues that already carry their own volume marker in the
+  filename.
 
 ## License
 

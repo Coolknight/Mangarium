@@ -42,12 +42,14 @@ var trashNames = map[string]bool{
 
 // tagRe matches a provider tag suffix on a folder name, e.g.
 // "Dragon Ball {AniList-223}" or "One Piece {MangaDex-a1eb...-uuid}".
-var tagRe = regexp.MustCompile(`(?i)\{\s*(anilist|mangadex|mangaupdates)\s*-\s*([a-z0-9][a-z0-9-]*)\s*\}`)
+var tagRe = regexp.MustCompile(`(?i)\{\s*(anilist|mangadex|mangaupdates|comicvine|metron)\s*-\s*([a-z0-9][a-z0-9-]*)\s*\}`)
 
 var providerCanonical = map[string]model.ProviderName{
 	"anilist":      model.ProviderAniList,
 	"mangadex":     model.ProviderMangaDex,
 	"mangaupdates": model.ProviderMangaUpdates,
+	"comicvine":    model.ProviderComicVine,
+	"metron":       model.ProviderMetron,
 }
 
 // ParseFolderTag extracts a "{Provider-ID}" tag from a series folder name.

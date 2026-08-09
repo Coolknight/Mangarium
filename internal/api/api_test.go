@@ -484,14 +484,29 @@ func TestHealthAndConfig(t *testing.T) {
 	}
 
 	rec = doJSON(t, mux, http.MethodGet, "/api/config", nil)
-	var cfg map[string]string
-	json.Unmarshal(rec.Body.Bytes(), &cfg)
-	absRoot, _ := filepath.Abs(root)
-	if cfg["libraryRoot"] != absRoot {
-		t.Errorf("libraryRoot = %q, want %q", cfg["libraryRoot"], absRoot)
+	var cfg struct {
+		LibraryRoot string   `json:"libraryRoot"`
+		Version     string   `json:"version"`
+		Providers   []string `json:"providers"`
 	}
-	if cfg["version"] != "test" {
-		t.Errorf("config version = %q, want %q", cfg["version"], "test")
+	if err := json.Unmarshal(rec.Body.Bytes(), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	absRoot, _ := filepath.Abs(root)
+	if cfg.LibraryRoot != absRoot {
+		t.Errorf("libraryRoot = %q, want %q", cfg.LibraryRoot, absRoot)
+	}
+	if cfg.Version != "test" {
+		t.Errorf("config version = %q, want %q", cfg.Version, "test")
+	}
+	wantProviders := []string{"AniList", "MangaDex", "MangaUpdates"}
+	if len(cfg.Providers) != len(wantProviders) {
+		t.Fatalf("providers = %v, want %v (ComicVine/Metron need credentials this test doesn't configure)", cfg.Providers, wantProviders)
+	}
+	for i, p := range wantProviders {
+		if cfg.Providers[i] != p {
+			t.Errorf("providers[%d] = %q, want %q", i, cfg.Providers[i], p)
+		}
 	}
 }
 

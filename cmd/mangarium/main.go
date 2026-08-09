@@ -62,7 +62,20 @@ func main() {
 	authSvc := auth.New(cfg.adminUsername, cfg.adminPassword, secret)
 	slog.Info("auth", "enabled", authSvc.Enabled())
 
-	registry := providers.NewRegistry(&http.Client{Timeout: 20 * time.Second})
+	providerHTTPClient := &http.Client{Timeout: 20 * time.Second}
+	registry := providers.NewRegistry(providerHTTPClient)
+	// Comic Vine and Metron both require credentials the other providers
+	// don't, so unlike AniList/MangaDex/MangaUpdates they're only
+	// registered - and only appear as available to the frontend, via
+	// GET /api/config - when actually configured.
+	if cfg.comicVineAPIKey != "" {
+		registry.Register(providers.NewComicVine(cfg.comicVineAPIKey, providerHTTPClient))
+		slog.Info("provider enabled", "provider", "ComicVine")
+	}
+	if cfg.metronUsername != "" && cfg.metronPassword != "" {
+		registry.Register(providers.NewMetron(cfg.metronUsername, cfg.metronPassword, providerHTTPClient))
+		slog.Info("provider enabled", "provider", "Metron")
+	}
 	manager := task.NewManager(st, registry, cfg.workers)
 	manager.Start()
 	defer manager.Stop()
@@ -107,22 +120,28 @@ func main() {
 }
 
 type config struct {
-	libraryRoot   string
-	dataDir       string
-	port          string
-	workers       int
-	adminUsername string
-	adminPassword string
+	libraryRoot     string
+	dataDir         string
+	port            string
+	workers         int
+	adminUsername   string
+	adminPassword   string
+	comicVineAPIKey string
+	metronUsername  string
+	metronPassword  string
 }
 
 func loadConfig() config {
 	return config{
-		libraryRoot:   envOr("MANGARIUM_LIBRARY_ROOT", "/library"),
-		dataDir:       envOr("MANGARIUM_DATA_DIR", "/data"),
-		port:          envOr("MANGARIUM_PORT", "8080"),
-		workers:       envIntOr("MANGARIUM_WORKERS", 2),
-		adminUsername: envOr("ADMIN_USERNAME", ""),
-		adminPassword: envOr("ADMIN_PASSWORD", ""),
+		libraryRoot:     envOr("MANGARIUM_LIBRARY_ROOT", "/library"),
+		dataDir:         envOr("MANGARIUM_DATA_DIR", "/data"),
+		port:            envOr("MANGARIUM_PORT", "8080"),
+		workers:         envIntOr("MANGARIUM_WORKERS", 2),
+		adminUsername:   envOr("ADMIN_USERNAME", ""),
+		adminPassword:   envOr("ADMIN_PASSWORD", ""),
+		comicVineAPIKey: envOr("COMICVINE_API_KEY", ""),
+		metronUsername:  envOr("METRON_USERNAME", ""),
+		metronPassword:  envOr("METRON_PASSWORD", ""),
 	}
 }
 

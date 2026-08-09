@@ -34,5 +34,9 @@ export function providerUrl(ref: SeriesRef): string {
       return `https://mangadex.org/title/${encodeURIComponent(ref.id)}`
     case 'MangaUpdates':
       return `https://www.mangaupdates.com/series/${encodeURIComponent(ref.id)}`
+    case 'ComicVine':
+      return `https://comicvine.gamespot.com/volume/${encodeURIComponent(ref.id)}/`
+    case 'Metron':
+      return `https://metron.cloud/series/${encodeURIComponent(ref.id)}/`
   }
 }
