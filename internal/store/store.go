@@ -66,15 +66,19 @@ CREATE TABLE IF NOT EXISTS organized_folders (
 
 const timeFormat = time.RFC3339Nano
 
-// seriesCacheSchemaVersion is bumped whenever a change to what
-// SeriesMetadata carries (a new field organize.go now depends on, like
-// ChapterVolumes) means an old cached JSON blob is no longer a complete
-// substitute for a live fetch. GetCachedSeries only ever returns a hit for
-// a row stamped with the CURRENT version - anything older is treated as a
-// cache miss so it gets re-fetched instead of silently serving a snapshot
-// taken before the field existed. Bump this again the next time
-// SeriesMetadata gains something organize.go relies on.
-const seriesCacheSchemaVersion = 1
+// seriesCacheSchemaVersion is bumped whenever a change means an old cached
+// JSON blob is no longer a complete substitute for a live fetch - either a
+// new field organize.go now depends on (like ChapterVolumes originally),
+// or an existing field's meaning got more complete (like MangaDex's
+// ChapterVolumes now including chapters previously omitted by
+// GET /manga/{id}/aggregate unless includeUnavailable=1 is set - the
+// pre-fix JSON has the field, just an incomplete one, indistinguishable
+// from a legitimately-sparse series without a version bump). GetCachedSeries
+// only ever returns a hit for a row stamped with the CURRENT version -
+// anything older is treated as a cache miss so it gets re-fetched instead
+// of silently replaying a stale snapshot for up to seriesCacheTTL. Bump
+// this again the next time a fetched field's completeness changes.
+const seriesCacheSchemaVersion = 2
 
 // Store wraps the SQLite database. A single *sql.DB with MaxOpenConns(1) is
 // used deliberately: SQLite only supports one writer at a time anyway, and
