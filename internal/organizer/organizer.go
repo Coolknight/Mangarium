@@ -161,25 +161,46 @@ func Organize(ctx context.Context, sf model.SeriesFolder, md *model.SeriesMetada
 	return folderPath, nil
 }
 
+// chapterVolumePoint is one provider-known "this chapter number is in this
+// volume" data point, used to interpolate volumes for chapters the
+// provider has no record of at all - see applyProviderVolumeMapping.
+type chapterVolumePoint struct {
+	chapter float64
+	volume  float64
+}
+
 // applyProviderVolumeMapping fills in VolumeNum for chapters that have
 // neither their own filename's volume marker nor a containing folder name
 // that reads as one, using md.ChapterVolumes (currently only ever
-// populated from MangaDex's aggregate endpoint). It never overrides a
-// VolumeNum already set from either of those - both are more direct
-// information about this specific local file than provider data is.
+// populated from MangaDex, via GET /manga/{id}/aggregate?includeUnavailable=1
+// - see providers.MangaDex.fetchAggregate for why that parameter is
+// required to get complete data). It never overrides a VolumeNum already
+// set from either of those - both are more direct information about this
+// specific local file than provider data is.
+//
+// Even with that fix, a chapter can still be genuinely uncatalogued by
+// MangaDex (too new, or never entered at all). A local chapter with no
+// exact match gets interpolated: if the nearest known chapter below it and
+// the nearest known chapter above it agree on a volume, everything in
+// between gets that volume too. A gap that straddles two different
+// volumes' known chapters is a real boundary, not a data gap - it's left
+// unmapped rather than guessed at.
 func applyProviderVolumeMapping(files []model.ParsedFile, md *model.SeriesMetadata) {
 	if md == nil || len(md.ChapterVolumes) == 0 {
 		return
 	}
 
 	lookup := make(map[float64]float64, len(md.ChapterVolumes))
+	known := make([]chapterVolumePoint, 0, len(md.ChapterVolumes))
 	for chStr, volStr := range md.ChapterVolumes {
 		ch, chErr := strconv.ParseFloat(chStr, 64)
 		vol, volErr := strconv.ParseFloat(volStr, 64)
 		if chErr == nil && volErr == nil {
 			lookup[ch] = vol
+			known = append(known, chapterVolumePoint{chapter: ch, volume: vol})
 		}
 	}
+	sort.Slice(known, func(i, j int) bool { return known[i].chapter < known[j].chapter })
 
 	for i := range files {
 		f := &files[i]
@@ -189,8 +210,33 @@ func applyProviderVolumeMapping(files []model.ParsedFile, md *model.SeriesMetada
 		if vol, ok := lookup[*f.ChapterNum]; ok {
 			v := vol
 			f.VolumeNum = &v
+			continue
+		}
+		if vol, ok := interpolateVolume(known, *f.ChapterNum); ok {
+			v := vol
+			f.VolumeNum = &v
 		}
 	}
+}
+
+// interpolateVolume reports the volume shared by the known chapters
+// immediately below and above ch, if any. known must be sorted by
+// chapter ascending.
+func interpolateVolume(known []chapterVolumePoint, ch float64) (float64, bool) {
+	var lo, hi *chapterVolumePoint
+	for i := range known {
+		if known[i].chapter < ch {
+			lo = &known[i]
+		}
+		if known[i].chapter > ch {
+			hi = &known[i]
+			break // known is sorted, so this is the closest chapter above ch
+		}
+	}
+	if lo == nil || hi == nil || lo.volume != hi.volume {
+		return 0, false
+	}
+	return lo.volume, true
 }
 
 // computeWidths decides how many digits chapter/volume numbers should be

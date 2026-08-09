@@ -178,6 +178,14 @@ const aggregateRetries = 3
 // response's map keys - the aggregate structure's outer key is the volume
 // number, and each volume's "chapters" map is keyed by chapter number, so
 // no need to even unmarshal the chapter detail objects.
+//
+// includeUnavailable=1 is essential: without it, this endpoint silently
+// omits any chapter MangaDex has no readable pages for (nobody ever
+// uploaded it, or the upload was later pulled) - not flagged, just absent,
+// sometimes for an entire volume. That parameter is the same one behind
+// MangaDex's own "Show unavailable chapters" checkbox; with it set, those
+// chapters come back too, each still carrying its real, authoritative
+// volume number.
 func (m *MangaDex) fetchAggregate(ctx context.Context, id string) (chapters, volumes int, chapterVolumes map[string]string, err error) {
 	for attempt := 1; attempt <= aggregateRetries; attempt++ {
 		chapters, volumes, chapterVolumes, err = m.fetchAggregateOnce(ctx, id)
@@ -199,7 +207,7 @@ func (m *MangaDex) fetchAggregateOnce(ctx context.Context, id string) (chapters,
 	if err := m.limiter.Wait(ctx); err != nil {
 		return 0, 0, nil, err
 	}
-	u := fmt.Sprintf("%s/manga/%s/aggregate", mangaDexBase, url.PathEscape(id))
+	u := fmt.Sprintf("%s/manga/%s/aggregate?includeUnavailable=1", mangaDexBase, url.PathEscape(id))
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return 0, 0, nil, fmt.Errorf("mangadex: build aggregate request: %w", err)

@@ -115,6 +115,72 @@ func TestOrganizeGroupsByProviderChapterVolumeMapping(t *testing.T) {
 	}
 }
 
+func TestOrganizeInterpolatesVolumeAcrossProviderDataGap(t *testing.T) {
+	root := t.TempDir()
+	seriesDir := filepath.Join(root, "Latna Saga")
+	os.MkdirAll(seriesDir, 0o755)
+
+	// Reproduces a real MangaDex series where chapters 9-45 have no
+	// chapter record at all (not even an "unavailable" one) - only 0-8 and
+	// 46-50 are known, both mapped to volume 1. Chapters in the gap should
+	// still land in Volume 01 by interpolation.
+	for _, ch := range []string{"5", "9", "20", "45", "46"} {
+		createZip(t, filepath.Join(seriesDir, "chapter-"+ch+".cbz"), map[string]string{"1.jpg": "a"})
+	}
+
+	sf, err := scanner.ScanSeriesFolder(seriesDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	md := &model.SeriesMetadata{
+		ChapterVolumes: map[string]string{
+			"0": "1", "1": "1", "2": "1", "3": "1", "4": "1", "5": "1", "6": "1", "7": "1", "8": "1",
+			"46": "1", "47": "1", "48": "1", "49": "1", "50": "1",
+			"51": "2",
+		},
+	}
+
+	finalPath, err := Organize(context.Background(), sf, md, Options{}, nil, nil)
+	if err != nil {
+		t.Fatalf("Organize: %v", err)
+	}
+
+	vol1 := filepath.Join(finalPath, "Volume 01")
+	for _, name := range []string{"Chapter 005.cbz", "Chapter 009.cbz", "Chapter 020.cbz", "Chapter 045.cbz", "Chapter 046.cbz"} {
+		if _, err := os.Stat(filepath.Join(vol1, name)); err != nil {
+			t.Errorf("expected %q inside Volume 01 (interpolated across the data gap): %v", name, err)
+		}
+	}
+}
+
+func TestOrganizeDoesNotInterpolateAcrossAVolumeBoundary(t *testing.T) {
+	root := t.TempDir()
+	seriesDir := filepath.Join(root, "Wistoria")
+	os.MkdirAll(seriesDir, 0o755)
+
+	// Chapter 50.5 sits between a known volume-1 chapter (50) and a known
+	// volume-2 chapter (51) - a real boundary, not a data gap - so it must
+	// stay ungrouped rather than get guessed into either volume.
+	createZip(t, filepath.Join(seriesDir, "chapter-50.5.cbz"), map[string]string{"1.jpg": "a"})
+
+	sf, err := scanner.ScanSeriesFolder(seriesDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	md := &model.SeriesMetadata{ChapterVolumes: map[string]string{"50": "1", "51": "2"}}
+
+	finalPath, err := Organize(context.Background(), sf, md, Options{}, nil, nil)
+	if err != nil {
+		t.Fatalf("Organize: %v", err)
+	}
+
+	if _, err := os.Stat(filepath.Join(finalPath, "Chapter 050.5.cbz")); err != nil {
+		t.Errorf("expected ungrouped Chapter 050.5.cbz at series root, not assigned to either volume: %v", err)
+	}
+}
+
 func TestOrganizeFilenameVolumeWinsOverProviderMapping(t *testing.T) {
 	root := t.TempDir()
 	seriesDir := filepath.Join(root, "Wistoria")

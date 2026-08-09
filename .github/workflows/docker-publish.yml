@@ -1,10 +1,11 @@
 name: Publish Docker image
 
 # Builds the multi-arch image (linux/amd64 + linux/arm64) and pushes it to
-# Docker Hub as coolknight/mangarium. Runs on every push to main (tagged
-# "latest" and the short commit sha) and on version tags "v*" (tagged with
-# the resulting semver, e.g. a push of "v1.2.3" also updates the "1.2" and
-# "1" tags).
+# Docker Hub as coolknight/mangarium. Runs only on version tags "v*.*.*" -
+# i.e. an actual release - tagged with the resulting semver (a push of
+# "v1.2.3" updates the "1.2.3", "1.2", "1", and "latest" tags). Ordinary
+# pushes to main are validated by ci.yml's Docker build (no push) but don't
+# publish anything - cut a tag when you actually want a new image out.
 #
 # Requires two repository secrets, set under Settings > Secrets and
 # variables > Actions:
@@ -14,7 +15,6 @@ name: Publish Docker image
 
 on:
   push:
-    branches: [main]
     tags: ["v*.*.*"]
   workflow_dispatch: {}
 
@@ -49,8 +49,7 @@ jobs:
         with:
           images: ${{ env.IMAGE_NAME }}
           tags: |
-            type=raw,value=latest,enable={{is_default_branch}}
-            type=sha,format=short,enable={{is_default_branch}}
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=semver,pattern={{major}}
