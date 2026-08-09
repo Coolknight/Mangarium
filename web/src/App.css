@@ -259,6 +259,12 @@
   padding-top: 0.25rem;
 }
 
+.library-footer-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+
 .alert {
   padding: 0.7em 1em;
   border-radius: 8px;
