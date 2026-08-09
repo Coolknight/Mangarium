@@ -133,6 +133,31 @@ func (m *Manager) Cancel(taskID string) error {
 	}
 }
 
+// Delete removes a finished task and its log from the store. Deleting an
+// active task isn't allowed - it has to be cancelled first, since a
+// pending/running/cancelling worker keeps calling SaveTask on it, which
+// would just silently re-insert the row out from under a "deleted" task.
+func (m *Manager) Delete(taskID string) error {
+	t, err := m.store.GetTask(taskID)
+	if err != nil {
+		return err
+	}
+	if t == nil {
+		return fmt.Errorf("task: %s not found", taskID)
+	}
+	switch t.Status {
+	case model.TaskPending, model.TaskRunning, model.TaskCancelling:
+		return fmt.Errorf("task: %s is still %s - cancel it before removing", taskID, t.Status)
+	}
+	return m.store.DeleteTask(taskID)
+}
+
+// DeleteFinished removes every task that isn't still pending, running, or
+// cancelling, and reports how many were removed.
+func (m *Manager) DeleteFinished() (int64, error) {
+	return m.store.DeleteFinishedTasks()
+}
+
 func (m *Manager) List() ([]model.Task, error)                  { return m.store.ListTasks() }
 func (m *Manager) Get(id string) (*model.Task, error)           { return m.store.GetTask(id) }
 func (m *Manager) Logs(id string) ([]model.TaskLogEntry, error) { return m.store.GetLogs(id) }
@@ -264,8 +289,35 @@ func (m *Manager) run(t *model.Task) {
 		} else {
 			slog.Warn("task: compute organized signature", "task", t.ID, "err", sigErr)
 		}
-		m.finish(t, model.TaskCompleted, "")
+		status, msg := completionStatus(t.TotalFiles, t.ProcessedFiles)
+		m.finish(t, status, msg)
 	}
+}
+
+// failureRatioThreshold is the fraction of a task's files that must have
+// failed to organize before the whole task is reported "failed" rather
+// than "completed with warnings". Organize() itself never aborts on a
+// per-file error (a bad chapter shouldn't block the rest of the series),
+// so without this the task status stayed "completed" even when half the
+// archives never got touched - the log had the errors, but nothing in the
+// task list said so at a glance.
+const failureRatioThreshold = 0.25
+
+// completionStatus turns a non-cancelled, non-hard-error run's file counts
+// into the right terminal status. A file only ever counts as "processed"
+// after it's fully moved into place (see the EventFile handling in run's
+// log closure), so totalFiles-processedFiles is exactly the count of
+// files Organize logged an EventError for and moved on from.
+func completionStatus(totalFiles, processedFiles int) (model.TaskStatus, string) {
+	failed := totalFiles - processedFiles
+	if failed <= 0 || totalFiles == 0 {
+		return model.TaskCompleted, ""
+	}
+	msg := fmt.Sprintf("%d of %d files failed to organize - see the log for details", failed, totalFiles)
+	if float64(failed)/float64(totalFiles) < failureRatioThreshold {
+		return model.TaskCompletedWithWarnings, msg
+	}
+	return model.TaskFailed, msg
 }
 
 // IsOrganized reports whether folderPath's contents still match what was

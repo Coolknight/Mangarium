@@ -207,6 +207,130 @@ func TestIsOrganizedTracksFolderState(t *testing.T) {
 	}
 }
 
+func TestCompletionStatus(t *testing.T) {
+	cases := []struct {
+		name             string
+		total, processed int
+		wantStatus       model.TaskStatus
+		wantMessage      bool
+	}{
+		{"no files at all", 0, 0, model.TaskCompleted, false},
+		{"everything succeeded", 10, 10, model.TaskCompleted, false},
+		{"just under the threshold is a warning", 5, 4, model.TaskCompletedWithWarnings, true}, // 1/5 = 20%
+		{"right at the threshold is a failure", 4, 3, model.TaskFailed, true},                  // 1/4 = 25%
+		{"well past the threshold is a failure", 3, 0, model.TaskFailed, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			status, msg := completionStatus(c.total, c.processed)
+			if status != c.wantStatus {
+				t.Errorf("completionStatus(%d, %d) = (%q, %q), want status %q", c.total, c.processed, status, msg, c.wantStatus)
+			}
+			if c.wantMessage && msg == "" {
+				t.Error("expected a non-empty message describing the failures")
+			}
+			if !c.wantMessage && msg != "" {
+				t.Errorf("expected no message, got %q", msg)
+			}
+		})
+	}
+}
+
+func TestRunReportsWarningOnPartialFailure(t *testing.T) {
+	root := t.TempDir()
+	seriesDir := filepath.Join(root, "Collision Series")
+	os.MkdirAll(seriesDir, 0o755)
+	// Two different filenames that both parse to chapter 3 - one succeeds,
+	// the other refuses to overwrite it. 1 failure out of 6 files (~17%)
+	// should land under the warning threshold, not failed.
+	createZip(t, filepath.Join(seriesDir, "capitulo-1.cbz"))
+	createZip(t, filepath.Join(seriesDir, "capitulo-2.cbz"))
+	createZip(t, filepath.Join(seriesDir, "capitulo-3.cbz"))
+	createZip(t, filepath.Join(seriesDir, "chapter-3.cbz"))
+	createZip(t, filepath.Join(seriesDir, "capitulo-4.cbz"))
+	createZip(t, filepath.Join(seriesDir, "capitulo-5.cbz"))
+
+	m, _ := newTestManager(t)
+	m.Start()
+	defer m.Stop()
+
+	task, err := m.Enqueue(seriesDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	final := waitForStatus(t, m, task.ID, model.TaskCompletedWithWarnings, 5*time.Second)
+	if final.TotalFiles != 6 {
+		t.Errorf("TotalFiles = %d, want 6", final.TotalFiles)
+	}
+	if final.ProcessedFiles != 5 {
+		t.Errorf("ProcessedFiles = %d, want 5 (one of the two chapter-3 files must fail to move)", final.ProcessedFiles)
+	}
+	if final.Error == "" {
+		t.Error("expected a non-empty summary message describing the partial failure")
+	}
+}
+
+func TestDeleteRejectsUnfinishedTask(t *testing.T) {
+	m, _ := newTestManager(t)
+	task, err := m.Enqueue("/does/not/matter")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Delete(task.ID); err == nil {
+		t.Error("expected Delete to reject a still-pending task")
+	}
+}
+
+func TestDeleteRemovesFinishedTask(t *testing.T) {
+	m, st := newTestManager(t)
+	task, err := m.Enqueue("/does/not/matter")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Cancel(task.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Delete(task.ID); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	got, err := st.GetTask(task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != nil {
+		t.Error("expected the task to be gone after Delete")
+	}
+}
+
+func TestDeleteFinishedOnlyRemovesFinishedTasks(t *testing.T) {
+	m, _ := newTestManager(t)
+	pending, err := m.Enqueue("/does/not/matter/1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	toCancel, err := m.Enqueue("/does/not/matter/2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Cancel(toCancel.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	n, err := m.DeleteFinished()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Fatalf("DeleteFinished deleted %d tasks, want 1", n)
+	}
+	if got, _ := m.Get(pending.ID); got == nil {
+		t.Error("expected the still-pending task to survive DeleteFinished")
+	}
+	if got, _ := m.Get(toCancel.ID); got != nil {
+		t.Error("expected the cancelled task to be removed by DeleteFinished")
+	}
+}
+
 func TestCancelPendingTaskIsImmediate(t *testing.T) {
 	m, _ := newTestManager(t)
 	// Not calling Start(): task manager has no running workers, so a

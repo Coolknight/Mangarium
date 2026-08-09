@@ -14,12 +14,28 @@ const LOG_ICON: Record<TaskLogEntry['kind'], string> = {
 
 const CANCELABLE: Task['status'][] = ['pending', 'running', 'cancelling']
 
+function progressTone(status: Task['status'], isCancelling: boolean): 'accent' | 'green' | 'amber' | 'red' {
+  switch (status) {
+    case 'failed':
+      return 'red'
+    case 'cancelled':
+    case 'completed_with_warnings':
+      return 'amber'
+    case 'completed':
+      return 'green'
+    default:
+      return isCancelling ? 'amber' : 'accent'
+  }
+}
+
 interface Props {
   task: Task
   onRequestCancel: (task: Task) => void
+  onRequestDelete: (task: Task) => void
+  onRedo: (task: Task) => void
 }
 
-export function TaskRow({ task, onRequestCancel }: Props) {
+export function TaskRow({ task, onRequestCancel, onRequestDelete, onRedo }: Props) {
   const [expanded, setExpanded] = useState(false)
   const [logs, setLogs] = useState<TaskLogEntry[] | null>(null)
   const [loadingLogs, setLoadingLogs] = useState(false)
@@ -27,6 +43,7 @@ export function TaskRow({ task, onRequestCancel }: Props) {
   const title = task.seriesTitle || baseName(task.folderPath)
   const canCancel = CANCELABLE.includes(task.status)
   const isCancelling = task.status === 'cancelling'
+  const isFinished = !canCancel
 
   // Re-fetch the log whenever the row is expanded, and keep it live while
   // a task is still active by re-fetching each time the row's polled
@@ -69,8 +86,8 @@ export function TaskRow({ task, onRequestCancel }: Props) {
             <StatusBadge status={task.status} />
           </div>
           <div className="task-row-sub">
-            {task.status === 'failed' && task.error ? (
-              <span className="task-error">{task.error}</span>
+            {(task.status === 'failed' || task.status === 'completed_with_warnings') && task.error ? (
+              <span className={task.status === 'failed' ? 'task-error' : 'task-warning'}>{task.error}</span>
             ) : task.currentFile ? (
               <span className="task-current-file" title={task.currentFile}>
                 {baseName(task.currentFile)}
@@ -82,11 +99,7 @@ export function TaskRow({ task, onRequestCancel }: Props) {
         </div>
 
         <div className="task-row-progress">
-          <ProgressBar
-            value={task.processedFiles}
-            max={task.totalFiles}
-            tone={task.status === 'failed' ? 'red' : task.status === 'cancelled' || isCancelling ? 'amber' : task.status === 'completed' ? 'green' : 'accent'}
-          />
+          <ProgressBar value={task.processedFiles} max={task.totalFiles} tone={progressTone(task.status, isCancelling)} />
           <span className="task-progress-label">
             {task.processedFiles}/{task.totalFiles || '?'}
           </span>
@@ -99,6 +112,16 @@ export function TaskRow({ task, onRequestCancel }: Props) {
             <button className="btn btn-sm btn-danger" disabled={isCancelling} onClick={() => onRequestCancel(task)}>
               {isCancelling ? 'Stopping…' : 'Cancel'}
             </button>
+          )}
+          {isFinished && (
+            <>
+              <button className="btn btn-sm btn-ghost" onClick={() => onRedo(task)}>
+                Redo
+              </button>
+              <button className="btn btn-sm btn-danger" onClick={() => onRequestDelete(task)}>
+                Remove
+              </button>
+            </>
           )}
         </div>
       </div>

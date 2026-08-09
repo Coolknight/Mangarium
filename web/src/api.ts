@@ -82,6 +82,14 @@ export function cancelTask(id: string): Promise<Task> {
   return request(`/api/tasks/${encodeURIComponent(id)}/cancel`, { method: 'POST' })
 }
 
+export function deleteTask(id: string): Promise<{ ok: boolean }> {
+  return request(`/api/tasks/${encodeURIComponent(id)}`, { method: 'DELETE' })
+}
+
+export function clearFinishedTasks(): Promise<{ deleted: number }> {
+  return request('/api/tasks', { method: 'DELETE' })
+}
+
 export function searchProvider(provider: ProviderName, query: string): Promise<{ results: SearchResult[] }> {
   const qs = new URLSearchParams({ provider, query }).toString()
   return request(`/api/search?${qs}`)

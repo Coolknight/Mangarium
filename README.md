@@ -148,8 +148,12 @@ All configuration is via environment variables:
    task. **Cancel** stops a task: if it hasn't started yet, it's cancelled immediately; if it's
    mid-run, Mangarium always finishes the chapter/volume it's currently rewriting before stopping
    — it never leaves a half-unzipped archive — but chapters it hasn't reached yet stay as they
-   were. The UI warns you about this before you confirm. You can safely re-run organize on the
-   same folder later; already-correct files are a no-op.
+   were. The UI warns you about this before you confirm. A finished task shows **Redo** (queues
+   the same folder again — safe any time, already-correct files are a no-op) and **Remove**
+   (deletes just that history entry, not anything on disk); **Clear finished** at the top clears
+   every finished task's history in one go, active ones untouched. A run that finishes with some
+   files it couldn't organize (see the log for why) shows **WARNING** instead of **COMPLETED** if
+   under a quarter of the files failed, or **FAILED** if a quarter or more did.
 
 ## Building it yourself
 

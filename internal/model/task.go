@@ -11,7 +11,12 @@ const (
 	TaskCancelling TaskStatus = "cancelling" // cancel requested, finishing current file first
 	TaskCancelled  TaskStatus = "cancelled"
 	TaskCompleted  TaskStatus = "completed"
-	TaskFailed     TaskStatus = "failed"
+	// TaskCompletedWithWarnings is a run that finished (not cancelled) but
+	// some files failed to organize - fewer than the FailureRatioThreshold
+	// fraction of them. See task.Manager.run for exactly how this is
+	// decided.
+	TaskCompletedWithWarnings TaskStatus = "completed_with_warnings"
+	TaskFailed                TaskStatus = "failed"
 )
 
 // Task is one "organize this folder" background job.

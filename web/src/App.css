@@ -389,6 +389,10 @@
   color: var(--red);
 }
 
+.task-warning {
+  color: var(--amber);
+}
+
 .task-muted {
   color: var(--text-faint);
 }
@@ -441,6 +445,7 @@
 .task-row-actions {
   display: flex;
   justify-content: flex-end;
+  gap: 0.5rem;
 }
 
 .badge-dot {

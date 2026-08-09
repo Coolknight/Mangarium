@@ -144,6 +144,75 @@ func TestCreateListGetCancelTaskFlow(t *testing.T) {
 	if cancelled.Status != model.TaskCancelled {
 		t.Errorf("status after cancel = %q, want cancelled (task was still pending)", cancelled.Status)
 	}
+
+	// The task is now cancelled (finished) - deleting it should succeed.
+	rec = doJSON(t, mux, http.MethodDelete, "/api/tasks/"+id, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("delete status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	rec = doJSON(t, mux, http.MethodGet, "/api/tasks/"+id, nil)
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("get after delete status = %d, want 404", rec.Code)
+	}
+}
+
+func TestDeleteTaskRejectsActiveTask(t *testing.T) {
+	mux, root := newTestHandler(t)
+	seriesPath := filepath.Join(root, "Naruto")
+
+	rec := doJSON(t, mux, http.MethodPost, "/api/tasks", createTasksRequest{FolderPaths: []string{seriesPath}})
+	var createResp struct {
+		Tasks []model.Task `json:"tasks"`
+	}
+	json.Unmarshal(rec.Body.Bytes(), &createResp)
+	id := createResp.Tasks[0].ID
+
+	// The task manager in this test isn't started, so it stays pending -
+	// deleting an unfinished task must be rejected.
+	rec = doJSON(t, mux, http.MethodDelete, "/api/tasks/"+id, nil)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("delete pending task status = %d, want 400, body = %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestClearFinishedTasksLeavesActiveTasksAlone(t *testing.T) {
+	mux, root := newTestHandler(t)
+
+	rec := doJSON(t, mux, http.MethodPost, "/api/tasks", createTasksRequest{FolderPaths: []string{
+		filepath.Join(root, "Naruto"),
+		filepath.Join(root, "Dragon Ball {AniList-223}"),
+	}})
+	var createResp struct {
+		Tasks []model.Task `json:"tasks"`
+	}
+	json.Unmarshal(rec.Body.Bytes(), &createResp)
+	pendingID, toCancelID := createResp.Tasks[0].ID, createResp.Tasks[1].ID
+
+	rec = doJSON(t, mux, http.MethodPost, "/api/tasks/"+toCancelID+"/cancel", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("cancel status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+
+	rec = doJSON(t, mux, http.MethodDelete, "/api/tasks", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("clear finished status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var clearResp struct {
+		Deleted int64 `json:"deleted"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &clearResp); err != nil {
+		t.Fatal(err)
+	}
+	if clearResp.Deleted != 1 {
+		t.Errorf("deleted = %d, want 1 (only the cancelled task)", clearResp.Deleted)
+	}
+
+	if rec := doJSON(t, mux, http.MethodGet, "/api/tasks/"+pendingID, nil); rec.Code != http.StatusOK {
+		t.Errorf("pending task should have survived clear-finished, get status = %d", rec.Code)
+	}
+	if rec := doJSON(t, mux, http.MethodGet, "/api/tasks/"+toCancelID, nil); rec.Code != http.StatusNotFound {
+		t.Errorf("cancelled task should have been removed, get status = %d, want 404", rec.Code)
+	}
 }
 
 func TestCreateTasksRejectsPathOutsideRoot(t *testing.T) {

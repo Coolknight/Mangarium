@@ -64,7 +64,9 @@ func (h *Handler) Register(mux *http.ServeMux) {
 
 	mux.HandleFunc("POST /api/tasks", h.requireAuth(h.handleCreateTasks))
 	mux.HandleFunc("GET /api/tasks", h.requireAuth(h.handleListTasks))
+	mux.HandleFunc("DELETE /api/tasks", h.requireAuth(h.handleClearFinishedTasks))
 	mux.HandleFunc("GET /api/tasks/{id}", h.requireAuth(h.handleGetTask))
+	mux.HandleFunc("DELETE /api/tasks/{id}", h.requireAuth(h.handleDeleteTask))
 	mux.HandleFunc("GET /api/tasks/{id}/logs", h.requireAuth(h.handleGetTaskLogs))
 	mux.HandleFunc("POST /api/tasks/{id}/cancel", h.requireAuth(h.handleCancelTask))
 }
@@ -412,4 +414,26 @@ func (h *Handler) handleCancelTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, t)
+}
+
+// handleDeleteTask removes a single finished task and its log. Cancel it
+// first if it's still pending/running/cancelling - Delete rejects that so
+// a row can't disappear out from under a worker still writing progress to it.
+func (h *Handler) handleDeleteTask(w http.ResponseWriter, r *http.Request) {
+	if err := h.tasks.Delete(r.PathValue("id")); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// handleClearFinishedTasks bulk-removes every task that isn't still
+// pending/running/cancelling, for the task list's "Clear finished" button.
+func (h *Handler) handleClearFinishedTasks(w http.ResponseWriter, r *http.Request) {
+	n, err := h.tasks.DeleteFinished()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]int64{"deleted": n})
 }
